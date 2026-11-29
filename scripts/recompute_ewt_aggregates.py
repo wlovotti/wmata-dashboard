@@ -55,7 +55,19 @@ Refused (skipped and listed; nothing written for the date):
   forced single-date re-derive can leave a small tail of rows on the
   previous, already-pruned date; without this guard that date would look
   recomputable and a good kept aggregate would be overwritten from ~5% of
-  the day. A stored total of NULL/0 cannot be judged and is not refused.
+  the day. A stored total of NULL/0 cannot be judged and is not refused;
+- a single route is a fragment of its stored row (issue #283): the date-level
+  sum can pass while one route (typically an owl route, after a date lost its
+  own post-midnight tail) keeps well under ``ROUTE_FRAGMENT_MIN_RATIO`` of its
+  stored ``ewt_n_observed_headways``. Only routes whose stored count is at
+  least ``ROUTE_FRAGMENT_MIN_STORED`` are judged (a thin route's count is
+  too noisy; NULL/0 is never judged). One fragment route refuses the WHOLE
+  date, not just that route: the system-level EWT is computed from the same
+  incomplete stop-level rows, so writing it while skipping routes would store
+  a slightly biased system figure that disagrees with its own route rows, and
+  the remedy (re-derive the date) is per date anyway. The message names the
+  offending routes with recomputed vs stored counts. The date-level check
+  runs first, so a date failing both is reported as the date-level fragment.
 
 Failures (an exception while computing or writing) are reported separately
 as FAILED and make the exit status 1. Use ``--exclude-date`` to leave
@@ -130,6 +142,15 @@ OTHER_SYSTEM_COLUMNS: tuple[str, ...] = (
 # percent. Retune here only.
 FRAGMENT_MIN_RATIO = 0.5
 
+# Per-route floor (issue #283), tunable separately from the date-level ratio:
+# refuse the date when any route whose stored observed-headway count is at
+# least ROUTE_FRAGMENT_MIN_STORED recomputes to under ROUTE_FRAGMENT_MIN_RATIO
+# of it. Retune here only.
+ROUTE_FRAGMENT_MIN_RATIO = 0.5
+ROUTE_FRAGMENT_MIN_STORED = 20
+# Offending routes named in a REFUSED message before "and N more".
+MAX_FRAGMENT_ROUTES_LISTED = 5
+
 OVERLAY_CONSTRAINT = "uq_route_metrics_overlay_route_date"
 SYSTEM_CONSTRAINT = "system_metrics_daily_pkey"
 
@@ -191,15 +212,23 @@ def is_fragment_of_stored(stored_n: int | None, recomputed_n: int | None) -> boo
     A NULL or zero stored count gives nothing to compare against, so the
     guard cannot judge and returns False (it does not refuse on that ground).
 
-    Known limit (issue #283): the check is per date, summed over routes, so a
-    date that is a fragment for only some routes passes (e.g. one that lost
-    its own post-midnight tail: the system total drops only a few percent
-    but owl routes lose most of their observed headways), and those routes'
-    overlay EWT would be rewritten from partial data.
+    This is the date-level check (summed over routes); a date that is a
+    fragment for only some routes is caught by ``is_route_fragment_of_stored``.
     """
     if not stored_n:
         return False
     return (recomputed_n or 0) < FRAGMENT_MIN_RATIO * stored_n
+
+
+def is_route_fragment_of_stored(stored_n: int | None, recomputed_n: int | None) -> bool:
+    """True when one route's recomputed count is under ``ROUTE_FRAGMENT_MIN_RATIO`` of stored.
+
+    Only judged when the stored count is at least ``ROUTE_FRAGMENT_MIN_STORED``;
+    a NULL, zero or smaller stored count is never grounds for refusal.
+    """
+    if not stored_n or stored_n < ROUTE_FRAGMENT_MIN_STORED:
+        return False
+    return (recomputed_n or 0) < ROUTE_FRAGMENT_MIN_RATIO * stored_n
 
 
 def candidate_dates(db: Session, start: date | None, end: date | None) -> list[date]:
@@ -321,6 +350,29 @@ def plan_date(
                 f"{new_n} observed headways vs {stored_n} stored "
                 f"(< {FRAGMENT_MIN_RATIO:.0%}); likely spillover rows on a pruned date"
             )
+        else:
+            bad = [
+                (rid, new_by_route[rid].get("ewt_n_observed_headways") or 0, old_n)
+                for rid, old in sorted(stored_rows.items())
+                if rid in new_by_route
+                and is_route_fragment_of_stored(
+                    old_n := old.ewt_n_observed_headways,
+                    new_by_route[rid].get("ewt_n_observed_headways"),
+                )
+            ]
+            if bad:
+                shown = ", ".join(
+                    f"{rid} {rn} vs {sn} stored" for rid, rn, sn in bad[:MAX_FRAGMENT_ROUTES_LISTED]
+                )
+                more = len(bad) - MAX_FRAGMENT_ROUTES_LISTED
+                plan.status = "refused"
+                plan.reason = (
+                    f"{len(bad)} route(s) look like a fragment of their stored rows "
+                    f"(recomputed observed headways < {ROUTE_FRAGMENT_MIN_RATIO:.0%} of stored, "
+                    f"stored >= {ROUTE_FRAGMENT_MIN_STORED}): {shown}"
+                    + (f" and {more} more" if more > 0 else "")
+                    + "; whole date refused, re-derive it"
+                )
     return plan
 
 
