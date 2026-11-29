@@ -15,6 +15,8 @@
 #   6. delete the raw files THIS script downloaded (D's now, D+1's after the next
 #      date finished / after the last date); never touches pre-existing files
 #
+# The database is the one the pipelines write (DATABASE_URL from the environment,
+# else .env); there is no override. The banner prints host/dbname.
 # Without --apply this is a DRY RUN: it reads (psql SELECT, S3 listing) and
 # prints what it would do; it writes nothing, not even a log file.
 # With --apply it REWRITES stop_events / runs / aggregates on the system of
@@ -30,6 +32,9 @@
 # bash 3.2 compatible (macOS /bin/bash): no namerefs, no associative arrays.
 set -uo pipefail
 
+# Run from the repo root regardless of the caller's cwd (logs/, pipelines/, archive/ are relative).
+cd "$(dirname "$0")/.." || exit 1
+
 # ---------------------------------------------------------------------------
 # Tunables
 # ---------------------------------------------------------------------------
@@ -39,7 +44,6 @@ set -uo pipefail
 # truncated ones stop at ~01:07. Raise/lower if a weekend tail differs.
 MIN_TAIL_UTC_HOUR=5
 
-DB_NAME="${BACKFILL_DB:-wmata_dashboard}"
 ARCHIVE_DIR="archive/raw_snapshots"
 STATE_PIPELINES="derive_stop_events_from_state aggregate_runs compute_bunching upsert_system_metrics_daily upsert_route_metrics_overlay"
 
@@ -49,6 +53,7 @@ SNAPSHOT_ID="12"
 APPLY=0
 KEEP_RAW=0
 LOG=""
+TARGET_DESC=""
 OURS_FILE=""   # names of raw files this script downloaded (one per line)
 
 # ---------------------------------------------------------------------------
@@ -78,9 +83,69 @@ run() {
   return "$rc"
 }
 
+resolve_db() {
+  # resolve_db — resolve the target database exactly as the pipelines do
+  # (src.agency_config.resolve_agency_db_url after dotenv: environment first,
+  # else .env), export it as PG* variables so every psql check reads the SAME
+  # database the pipelines write, and print host/port/dbname (never the
+  # password). Exits 1 if it cannot be resolved. There is deliberately no
+  # override: a rehearsal on another database must change DATABASE_URL itself.
+  local out
+  out="$(uv run python - <<'PY'
+import sys
+
+from dotenv import find_dotenv, load_dotenv
+from sqlalchemy.engine import make_url
+
+from src.agency_config import load_agency_config, resolve_agency_db_url
+
+load_dotenv(find_dotenv(usecwd=True))
+url = resolve_agency_db_url(load_agency_config("wmata"))
+if not url:
+    sys.exit("DATABASE_URL is not set (environment or .env)")
+u = make_url(url)
+if not u.database or not u.drivername.startswith("postgresql"):
+    sys.exit("DATABASE_URL is not a postgresql URL with a database name")
+print(u.host or "")
+print(u.port or "")
+print(u.username or "")
+print(u.database)
+print(u.password or "")
+PY
+)" || { echo "cannot resolve the pipelines' database: $out" >&2; exit 1; }
+  [ -n "$out" ] || { echo "cannot resolve the pipelines' database" >&2; exit 1; }
+  local host port user db pw
+  { read -r host; read -r port; read -r user; read -r db; read -r pw; } <<EOF2
+$out
+EOF2
+  [ -n "$host" ] && export PGHOST="$host"
+  [ -n "$port" ] && export PGPORT="$port"
+  [ -n "$user" ] && export PGUSER="$user"
+  [ -n "$pw" ] && export PGPASSWORD="$pw"
+  export PGDATABASE="$db"
+  TARGET_DESC="host=${host:-<local socket>} port=${port:-default} dbname=$db"
+}
+
 q() {
-  # q <sql> — read-only psql query, unaligned/tuples-only output.
-  psql -d "$DB_NAME" -X -At -c "$1"
+  # q <sql> — read-only psql query (against the database resolve_db chose),
+  # unaligned/tuples-only output.
+  psql -X -At -c "$1"
+}
+
+preflight_snapshot() {
+  # preflight_snapshot — exit 1 unless routes, trips and calendar each have
+  # rows for snapshot_id=$SNAPSHOT_ID (a missing snapshot makes derive/aggregate
+  # select zero routes and exit 0, after which the rollups would recompute the
+  # kept aggregates against an empty schedule).
+  local t n
+  for t in routes trips calendar; do
+    n="$(q "select count(*) from $t where snapshot_id = $SNAPSHOT_ID")" || exit 1
+    if [ "${n:-0}" -le 0 ]; then
+      echo "PREFLIGHT FAILED: GTFS snapshot $SNAPSHOT_ID has no rows in $t (see gtfs_snapshots); refusing to run." >&2
+      exit 1
+    fi
+    say "preflight: snapshot $SNAPSHOT_ID $t rows = $n"
+  done
 }
 
 check_date() {
@@ -155,7 +220,7 @@ if mode == "list":
         o = objs[name]
         have = (tu.local_dir / name).exists()
         print(f"  s3://{tu.bucket}/{tu.prefix}{name}  {o.size / 1e9:.2f} GB  "
-              f"{'already local (would not be deleted)' if have else 'would download'}")
+              f"{'already local (kept unless it differs from S3 and is re-downloaded)' if have else 'would download'}")
 else:
     res = fetch_day_files(s3, tu, d, log=print)
     if not res.s3_objects:
@@ -170,8 +235,9 @@ PY
 
 delete_ours() {
   # delete_ours <utc-date> — delete local raw files for that UTC date that
-  # this script downloaded (listed in $OURS_FILE). Pre-existing files and
-  # other dates are never touched. No-op with --keep-raw.
+  # this script downloaded (listed in $OURS_FILE). Files already local and
+  # byte-identical to S3 are never touched (note fetch_day_files re-downloads
+  # and therefore lists a local file whose size/ETag differs from S3). No-op with --keep-raw.
   [ "$KEEP_RAW" -eq 1 ] && { say "keep-raw: leaving $1 raw files in place"; return 0; }
   local name
   while IFS= read -r name; do
@@ -188,13 +254,33 @@ verify_after() {
   stats="$(tu_stats "$d")"
   acount="${stats%%|*}"; amax="${stats#*|}"
   say "AFTER  $d trip_update: count=$acount max_observed=$amax  (stamp: $(quality_stamp "$d"))"
-  ok="$(q "select ('$amax'::timestamp >= timestamp '$d1 0${MIN_TAIL_UTC_HOUR}:00:00')::text" 2>/dev/null)"
+  ok="$(q "select ('$amax'::timestamp >= date '$d1' + interval '${MIN_TAIL_UTC_HOUR} hours')::text" 2>/dev/null)"
   if [ "$ok" != "true" ]; then
-    say "VERIFY FAILED $d: max observed_arrival_ts '$amax' < $d1 0${MIN_TAIL_UTC_HOUR}:00 UTC"
+    say "VERIFY FAILED $d: max observed_arrival_ts '$amax' < $d1 ${MIN_TAIL_UTC_HOUR}:00 UTC"
     return 1
   fi
   if [ "$acount" -lt "$bcount" ]; then
     say "VERIFY FAILED $d: trip_update row count dropped ($bcount -> $acount)"
+    return 1
+  fi
+  return 0
+}
+
+check_written_dates() {
+  # check_written_dates <date> — fail (rc 1) if the derive step just run
+  # reported writing any service date other than D (its SERVICE_DATES_WRITTEN
+  # marker, as consumed by run_daily_batch): those dates' runs/rollups would
+  # be stale. Reads the marker from this run's log (last occurrence).
+  local d="$1" line dates other
+  line="$(grep '^SERVICE_DATES_WRITTEN:' "$LOG" | tail -1)"
+  if [ -z "$line" ]; then
+    say "VERIFY FAILED $d: derive printed no SERVICE_DATES_WRITTEN marker"
+    return 1
+  fi
+  dates="${line#SERVICE_DATES_WRITTEN:}"
+  other="$(echo "$dates" | tr ',' '\n' | grep -v '^$' | grep -vx "$d" | tr '\n' ' ')"
+  if [ -n "$other" ]; then
+    say "VERIFY FAILED $d: derive also wrote service date(s): $other — their runs/rollups are now stale; re-derive them, then investigate why"
     return 1
   fi
   return 0
@@ -219,7 +305,7 @@ process_date() {
       snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
       say "  uv run python pipelines/$p.py --all-routes --date $d $snap"
     done
-    say "would verify: max observed_arrival_ts >= $d1 0${MIN_TAIL_UTC_HOUR}:00 UTC and count >= $bcount"
+    say "would verify: max observed_arrival_ts >= $d1 ${MIN_TAIL_UTC_HOUR}:00 UTC and count >= $bcount"
     say "would delete: raw files this script downloaded for UTC $d (D+1 kept for the next date)"
     return 0
   fi
@@ -232,9 +318,12 @@ process_date() {
     snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
     # shellcheck disable=SC2086
     run "$p $d snap$SNAPSHOT_ID" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
+    if [ "$p" = "derive_stop_events_from_state" ]; then
+      check_written_dates "$d" || return 1
+      # Gate: confirm the derive worked BEFORE any aggregate is touched.
+      verify_after "$d" "$bcount" || return 1
+    fi
   done
-  say "BEFORE $d trip_update: count=$bcount max_observed=$bmax  (stamp: $bstamp)"
-  verify_after "$d" "$bcount" || return 1
   astamp="$(quality_stamp "$d")"
   [ "${astamp%%|*}" != "${bstamp%%|*}" ] && say "WARNING $d: data_quality stamp changed ($bstamp -> $astamp) — a now-assessable feed gap demoted it; review before relying on the date"
   delete_ours "$d"
@@ -260,21 +349,32 @@ done
 check_date "$START"; check_date "$END"
 case "$SNAPSHOT_ID" in ''|*[!0-9]*) echo "bad --snapshot-id" >&2; exit 2 ;; esac
 
+resolve_db
 if [ "$APPLY" -eq 1 ]; then
   mkdir -p logs
   LOG="logs/backfill_june_tu_$(date +%Y%m%dT%H%M%S).log"
   OURS_FILE="$(mktemp -t backfill_ours)"
   say "Logging to $LOG"
+  say "target database (from DATABASE_URL, same as the pipelines): $TARGET_DESC"
   say "*** APPLY: this rewrites stop_events / runs / aggregates (system_metrics_daily,"
-  say "*** route overlay, bunching) on the system of record '$DB_NAME' for $START..$END."
+  say "*** route overlay, bunching) on the database the pipelines target ($TARGET_DESC) for $START..$END."
   say "*** docs/MIGRATIONS.md requires a backup first. Proceeding without a prompt."
 else
   say "DRY RUN (no --apply): reads only, writes nothing. Range $START..$END, snapshot $SNAPSHOT_ID."
+  say "target database (from DATABASE_URL, same as the pipelines): $TARGET_DESC"
 fi
+preflight_snapshot
 
 LAST=""
 for d in $(dates_in_range "$START" "$END"); do
-  process_date "$d" || { say "STOPPED at $d (first failure). Raw files left in place."; exit 1; }
+  process_date "$d" || {
+    say "STOPPED at $d (first failure)."
+    if [ "$APPLY" -eq 1 ]; then
+      say "Raw files this script downloaded and that remain on disk (a re-run treats them as pre-existing and will not delete them; clean up with scripts/prune_local_archive.py or by hand):"
+      [ -s "$OURS_FILE" ] && sed "s#^#  $ARCHIVE_DIR/#" "$OURS_FILE" | while read -r f; do [ -e "$f" ] && say "$f"; done
+    fi
+    exit 1
+  }
   LAST="$d"
 done
 [ -z "$LAST" ] && { say "no dates in range"; exit 1; }
