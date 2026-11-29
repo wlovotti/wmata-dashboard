@@ -26,6 +26,9 @@
 #   scripts/backfill_june_tu_truncation.sh --date 2026-06-14            # dry run, pilot
 #   nohup scripts/backfill_june_tu_truncation.sh --date 2026-06-14 --apply &
 #   nohup scripts/backfill_june_tu_truncation.sh --apply &              # 06-14..07-03
+# Note: if a date's derive also reports D-1 (owl-anchor attribution writes some
+# rows under the previous service date), D-1's four downstream pipelines are re-run
+# after D's, as run_daily_batch does — D-1 may be outside --start/--end.
 # Options: --start D --end D (default 2026-06-14..2026-07-03), --date D,
 #          --snapshot-id N (default 12), --apply, --keep-raw.
 #
@@ -53,6 +56,7 @@ SNAPSHOT_ID="12"
 APPLY=0
 KEEP_RAW=0
 LOG=""
+SHIFT_DATE=""
 TARGET_DESC=""
 OURS_FILE=""   # names of raw files this script downloaded (one per line)
 
@@ -266,30 +270,70 @@ verify_after() {
   return 0
 }
 
+classify_marker() {
+  # classify_marker <D> <D-1> <csv> — pure parser for a derive's
+  # SERVICE_DATES_WRITTEN list (comma-separated dates). Echoes one word:
+  #   ok     only D reported
+  #   shift  D and D-1 reported (owl-anchor attribution; the normal pipeline,
+  #          run_daily_batch, aggregates the union of reported dates)
+  #   fail   D missing, empty, or any date other than D / D-1 present
+  local d="$1" dm1="$2" csv="$3" t has_d=0 has_dm1=0
+  for t in $(echo "$csv" | tr ',' ' '); do
+    if [ "$t" = "$d" ]; then has_d=1
+    elif [ "$t" = "$dm1" ]; then has_dm1=1
+    else echo fail; return 0
+    fi
+  done
+  [ "$has_d" -eq 1 ] || { echo fail; return 0; }
+  if [ "$has_dm1" -eq 1 ]; then echo shift; else echo ok; fi
+}
+
 check_written_dates() {
-  # check_written_dates <date> — fail (rc 1) if the derive step just run
-  # reported writing any service date other than D (its SERVICE_DATES_WRITTEN
-  # marker, as consumed by run_daily_batch): those dates' runs/rollups would
-  # be stale. Reads the marker from this run's log (last occurrence).
-  local d="$1" line dates other
+  # check_written_dates <D> <D-1> <derive_start_utc> — read the last
+  # SERVICE_DATES_WRITTEN marker in this run's log (the derive just ran) and
+  # classify it. D alone: rc 0, SHIFT_DATE empty. D and D-1: rc 0, SHIFT_DATE
+  # set to D-1 (caller re-aggregates it after D's own pipelines) with a NOTE
+  # (incl. rows this derive wrote under D-1, when countable). Anything else
+  # (no marker, D missing, another date): rc 1.
+  local d="$1" dm1="$2" since="$3" line csv verdict n
+  SHIFT_DATE=""
   line="$(grep '^SERVICE_DATES_WRITTEN:' "$LOG" | tail -1)"
   if [ -z "$line" ]; then
     say "VERIFY FAILED $d: derive printed no SERVICE_DATES_WRITTEN marker"
     return 1
   fi
-  dates="${line#SERVICE_DATES_WRITTEN:}"
-  other="$(echo "$dates" | tr ',' '\n' | grep -v '^$' | grep -vx "$d" | tr '\n' ' ')"
-  if [ -n "$other" ]; then
-    say "VERIFY FAILED $d: derive also wrote service date(s): $other — their runs/rollups are now stale; re-derive them, then investigate why"
-    return 1
-  fi
-  return 0
+  csv="${line#SERVICE_DATES_WRITTEN:}"
+  verdict="$(classify_marker "$d" "$dm1" "$csv")"
+  case "$verdict" in
+    ok) return 0 ;;
+    shift)
+      n="$(q "select count(*) from stop_events where service_date = '$dm1' and source = 'trip_update' and derived_at >= timestamp '$since'" 2>/dev/null)"
+      say "NOTE $d: derive also wrote ${n:-?} trip_update row(s) under $dm1 (owl-anchor attribution, as the normal pipeline allows). $dm1's runs/rollups are now stale, so after $d's pipelines this script re-aggregates $dm1 with snapshot $SNAPSHOT_ID, like run_daily_batch. $dm1 may lie outside --start/--end; that is intended."
+      SHIFT_DATE="$dm1"
+      return 0 ;;
+    *)
+      say "VERIFY FAILED $d: derive reported service dates '$csv' — expected only $d (or $d and $dm1); other dates' runs/rollups would be stale; investigate"
+      return 1 ;;
+  esac
+}
+
+downstream_pipelines() {
+  # downstream_pipelines <date> — run the four post-derive pipelines for one
+  # service date (aggregate_runs, compute_bunching, the two rollups), pinned
+  # to the snapshot; rc 1 on the first failure.
+  local d="$1" p snap
+  for p in aggregate_runs compute_bunching upsert_system_metrics_daily upsert_route_metrics_overlay; do
+    snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
+    # shellcheck disable=SC2086
+    run "$p $d snap$SNAPSHOT_ID" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
+  done
 }
 
 process_date() {
   # process_date <date> — steps 1-6 for one service date; rc 1 on any failure.
-  local d="$1" d1 before bcount bmax bstamp astamp p snap
+  local d="$1" d1 dm1 before bcount bmax bstamp astamp mstamp nstamp since p snap
   d1="$(next_day "$d")"
+  dm1="$(q "select (date '$d' - 1)::text")"
   say "=== service date $d (raw files: UTC $d + $d1, snapshot $SNAPSHOT_ID) ==="
   before="$(tu_stats "$d")"
   bcount="${before%%|*}"; bmax="${before#*|}"
@@ -305,6 +349,7 @@ process_date() {
       snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
       say "  uv run python pipelines/$p.py --all-routes --date $d $snap"
     done
+    say "  (if the derive reports service date $dm1 too, $dm1 is then re-aggregated with the same four pipelines + snapshot pin, even outside --start/--end)"
     say "would verify: max observed_arrival_ts >= $d1 ${MIN_TAIL_UTC_HOUR}:00 UTC and count >= $bcount"
     say "would delete: raw files this script downloaded for UTC $d (D+1 kept for the next date)"
     return 0
@@ -314,18 +359,24 @@ process_date() {
   run "fetch UTC $d" s3_helper fetch "$d" || return 1
   run "fetch UTC $d1" s3_helper fetch "$d1" || return 1
   run "replay $d" uv run python pipelines/replay_archive_to_state.py --date "$d" --force || return 1
-  for p in $STATE_PIPELINES; do
-    snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
-    # shellcheck disable=SC2086
-    run "$p $d snap$SNAPSHOT_ID" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
-    if [ "$p" = "derive_stop_events_from_state" ]; then
-      check_written_dates "$d" || return 1
-      # Gate: confirm the derive worked BEFORE any aggregate is touched.
-      verify_after "$d" "$bcount" || return 1
-    fi
-  done
+  since="$(q "select (now() at time zone 'utc')::text")"
+  snap="$(snap_args derive_stop_events_from_state "$SNAPSHOT_ID")" || return 1
+  # shellcheck disable=SC2086
+  run "derive_stop_events_from_state $d snap$SNAPSHOT_ID" uv run python pipelines/derive_stop_events_from_state.py --all-routes --date "$d" $snap || return 1
+  check_written_dates "$d" "$dm1" "$since" || return 1
+  # Gate: confirm the derive worked BEFORE any aggregate is touched.
+  verify_after "$d" "$bcount" || return 1
+  downstream_pipelines "$d" || return 1
   astamp="$(quality_stamp "$d")"
   [ "${astamp%%|*}" != "${bstamp%%|*}" ] && say "WARNING $d: data_quality stamp changed ($bstamp -> $astamp) — a now-assessable feed gap demoted it; review before relying on the date"
+  if [ -n "$SHIFT_DATE" ]; then
+    mstamp="$(quality_stamp "$SHIFT_DATE")"
+    say "BEFORE $SHIFT_DATE stamp: $mstamp (re-aggregating after $d's derive wrote rows under it)"
+    downstream_pipelines "$SHIFT_DATE" || return 1
+    nstamp="$(quality_stamp "$SHIFT_DATE")"
+    say "AFTER  $SHIFT_DATE stamp: $nstamp"
+    [ "${nstamp%%|*}" != "${mstamp%%|*}" ] && say "WARNING $SHIFT_DATE: data_quality stamp changed ($mstamp -> $nstamp); review before relying on the date"
+  fi
   delete_ours "$d"
   return 0
 }
