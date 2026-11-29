@@ -6,10 +6,10 @@
     "end": "2026-10-31",
     "n_days": 31
   },
-  "generated_at_utc": "2026-11-27T00:44:50",
+  "generated_at_utc": "2026-11-29T05:27:46",
   "generator": "scripts/generate_scorecard.py",
   "provenance": {
-    "git_commit": "60ff3f99546a1509ff00009c7bf3c169e455e782",
+    "git_commit": "0d8dc799e3cf7c34933124d3b16c8658ba82750d",
     "git_dirty_paths": [],
     "source_sha256": {
       "api/__init__.py": "e2580af7cfcec064492588a87e83020869db0d4d5c828664c812c58ed6ba0546",
@@ -17,7 +17,7 @@
       "config/agencies/sfmta.yaml": "334c8e6b4f8eeaa1483b5ecdf312771d7a4c5599b5931a43197ae65bf83eff30",
       "config/agencies/wmata.yaml": "c1d35cc3b7af76275a58655c36ce95a1eebf9f9ad9d2848bb780ccbe580235a3",
       "config/frequent_routes.yaml": "01d0952f2674a6bf9efd50d0674cce5b38621c262bdc090e45a0a865349ca691",
-      "config/scorecard_annotations.yaml": "7764ef188a679e76706f777ee5a522e78ce3af46159bc8b06c4b931e2ebaa210",
+      "config/scorecard_annotations.yaml": "60885232811b1af491811e930c53c73542b28500ab532ac536f0417bfd885d4c",
       "scripts/generate_scorecard.py": "c9519636399b3647007d5ed8da07234a5c2ef81cb1b1971babce5e3275926f30",
       "src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "src/agency_config.py": "95073452cc613b0e4e60eb153d8d9e82ec96ed5740b5e598bb3b58daa0cc268b",
@@ -35,14 +35,14 @@
       "src/otp_constants.py": "4e13e84cc670015df4fb09cd54930ea5a287e963924660e7f05e4e65e2291424",
       "src/otp_metrics.py": "62ea77456abc3cd959e1a23651d12cc1957e91dd65f62839c8226a3c72c2d075",
       "src/route_targets.py": "eb98f9ac64b30c635f23d74de7a8edae4ee0a0c7f937ee6b893c9deb337c48d9",
-      "src/scorecard.py": "e132109310087af97e9fa31350e69e6048560c804dc10d8d2060d97b3e3e32e5",
+      "src/scorecard.py": "3b78fcdfbff5825d33f53e54d358e1b54bf50e58645f4d7f769288084161a1ba",
       "src/service_delivered.py": "8710a5a1e2be3c84746fa272a590e143f9b369e7ad2ecb7e04e2c7c25cd286f6",
       "src/service_profile.py": "c14eee937468259dc0b60516106cb1030bb6e9d22a94c594088f4b39dbfe1fe4",
       "src/shape_simplify.py": "22bd7d7bdbb447e7daa9c6c415c6e84c04dee4ed4cbfcbacdc18e4bccd84a887",
       "src/time_periods.py": "20be4ebc7ceef4f734d161411042541894126f1c34dc5f0087d3f2ab27f6cc31",
       "src/timezones.py": "92c0168fda1794d546c938386a9b78471ddf765a415daefb4d2613cd682ef610"
     },
-    "source_digest": "a63a6a2904712a5bdf4a65dd67f42be50d72bd06fefa251d23a1ef8aa1700a84"
+    "source_digest": "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373"
   },
   "subject": "wmata",
   "peers": [
@@ -78,6 +78,7 @@
       "trip_ratio_tolerance": 0.1,
       "day_type_rule": "calendar weekday; holiday-type dates footnoted"
     },
+    "notes_revision": 2,
     "ewt_gate_sec": {
       "high_freq": 900,
       "medium_freq": 1200
@@ -832,12 +833,13 @@
           ],
           "scheduled_trips": 10498,
           "comparison_trips": 13539.0,
+          "comparison_basis": "same_week",
           "trip_ratio": 0.7753896151857597
         },
         {
           "date": "2026-10-13",
           "day_type": "weekday",
-          "kind": "substitution",
+          "kind": "timetable_differs",
           "holiday_type": false,
           "detail": null,
           "runs_as": null,
@@ -851,12 +853,13 @@
           ],
           "scheduled_trips": 13492,
           "comparison_trips": 13539.0,
+          "comparison_basis": "same_week",
           "trip_ratio": 0.9965285471600561
         },
         {
           "date": "2026-10-30",
           "day_type": "weekday",
-          "kind": "substitution",
+          "kind": "timetable_differs",
           "holiday_type": false,
           "detail": null,
           "runs_as": null,
@@ -870,6 +873,7 @@
           ],
           "scheduled_trips": 13488,
           "comparison_trips": 13541.0,
+          "comparison_basis": "same_week",
           "trip_ratio": 0.9960859611550107
         }
       ],
@@ -2079,6 +2083,7 @@
           ],
           "scheduled_trips": 7861,
           "comparison_trips": 9482.0,
+          "comparison_basis": "same_week",
           "trip_ratio": 0.8290445053786121
         }
       ],
@@ -2096,14 +2101,18 @@
           "metrics": [
             "otp"
           ],
-          "issue": null
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": null
         },
         {
           "route_id": "TBUS",
           "metrics": [
             "ewt"
           ],
-          "issue": null
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": null
         }
       ],
       "ewt_method": {

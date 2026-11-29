@@ -474,7 +474,7 @@ def test_build_scorecard_end_to_end(db_session):
 
     md = sc.render_markdown(card)
     assert "70.0% (median day 70.0%; 3 days)" in md
-    assert "2026-10-03 (partial)" in md
+    assert "2026-10-03 (partial; coverage 40.0%)" in md
     assert "feed_version FV7" in md
     assert "Comparability caveats" in md
     assert "2026-10-02 (weekday: schedule pattern unknown" in md
@@ -614,11 +614,14 @@ def test_mixed_ewt_method_marks_every_ewt_figure(db_session):
     card = _mixed_card(db_session)
     md = sc.render_markdown(card)
     peer = card["agencies"]["sfmta"]["display_name"]
-    label = "Excess wait time (frequent service) (mixed method, see Summary)"
+    label = (
+        "Excess wait time (frequent service) (mixed method, see Summary; not like-for-like "
+        "with WMATA Metrobus, see Summary)"
+    )
     assert f"| {label} | **" in md  # KPI row
     assert f"| {label} | " in md.split("By day type")[2]  # peer's day-type row
     assert (
-        "Note: excess wait time mixes methods (mixed method, see Summary). Of its 2 dates, "
+        "Note: excess wait time mixes methods. Of its 2 dates, "
         "1 predate the 120-minute long-gap rule (mean of those days 2.83 min (170 s)) and "
         "1 are under it (mean of those days 1.33 min (80 s))." in md
     )
@@ -629,12 +632,15 @@ def test_mixed_ewt_method_marks_every_ewt_figure(db_session):
         "reflect long-gap inflation rather than service)" in md
     )
     assert f"{peer} excess wait time (frequent service): without its unusual days" in md
-    assert "Both variants mix methods too (see the method coverage note below)." in md
+    # One variant is shown (no dominated routes), so the sentence says "This variant".
+    assert "This variant mixes methods too (see the method coverage note below)." in md
+    assert "Both variants" not in md
     peer_dq = md.split(f"### {peer}")[-1]
     rows = {line.split(" | ")[0].lstrip("| "): line for line in peer_dq.splitlines()}
     assert sc.OLD_METHOD_MARK in rows["2026-10-01"].split(" | ")[6]
     assert sc.OLD_METHOD_MARK not in rows["2026-10-02"]
-    assert "Excess wait time computed before the 120-minute long-headway rule" in peer_dq
+    assert "Excess wait time computed before the 120-minute long-gap rule" in peer_dq
+    assert "long-headway" not in md
     # The capped subject agency carries none of it.
     subject_dq = md.split("## Data quality")[1].split(f"### {peer}")[0]
     assert sc.OLD_METHOD_MARK not in subject_dq
@@ -837,8 +843,8 @@ def test_service_pattern_detects_additions_only_feed(db_session):
 
 
 @pytest.mark.smoke
-def test_service_pattern_separates_reduced_from_substitution(db_session):
-    """WMATA-style feed: a fewer-trips holiday is 'reduced'; a one-for-one swap is 'substitution'."""
+def test_service_pattern_separates_reduced_from_timetable_differs(db_session):
+    """WMATA-style feed: a fewer-trips holiday is 'reduced'; a one-for-one swap is 'timetable_differs'."""
     db_session.add(GTFSSnapshot(snapshot_id=9, snapshot_date=_VALID_FROM, feed_version="W"))
     db_session.flush()
     db_session.add_all(
@@ -866,9 +872,9 @@ def test_service_pattern_separates_reduced_from_substitution(db_session):
     assert set(out) == {"2026-10-12", "2026-10-13"}
     assert out["2026-10-12"]["kind"] == "reduced" and out["2026-10-12"]["holiday_type"]
     assert out["2026-10-12"]["trip_ratio"] == pytest.approx(0.78)
-    assert out["2026-10-13"]["kind"] == "substitution"
+    assert out["2026-10-13"]["kind"] == "timetable_differs"
     assert out["2026-10-13"]["holiday_type"] is False
-    assert "timetable substitution" in sc._describe_pattern(out["2026-10-13"])
+    assert sc._describe_pattern(out["2026-10-13"]) == "timetable differs from the usual one"
     assert "reduced service, 78%" in sc._describe_pattern(out["2026-10-12"])
 
 
@@ -1079,20 +1085,21 @@ def test_feed_not_covering_is_unknown_not_holiday(db_session):
 
 
 @pytest.mark.smoke
-def test_date_without_neighbour_baseline_is_listed_undetermined(db_session):
-    """No same-weekday neighbour has service: listed as undetermined, never skipped."""
+def test_date_without_neighbour_baseline_is_listed_not_skipped(db_session):
+    """No same-weekday neighbour has service: still listed once, never skipped."""
     _seed_snapshot(db_session, [_cal_range("WK", "MTWRF", "20261012", "20261016")])
     out = sc.service_pattern_dates(db_session, {"2026-10-14": 9})
-    assert [(p["kind"], p["holiday_type"]) for p in out] == [("undetermined", False)]
+    assert [(p["kind"], p["holiday_type"]) for p in out] == [("timetable_differs", False)]
     assert "no neighbouring" in out[0]["detail"]
+    assert "no neighbouring" in sc._describe_pattern(out[0])
 
 
 @pytest.mark.smoke
 @pytest.mark.parametrize(
     ("added", "expected"),
     [
-        ("C", [("undetermined", False)]),  # matches neither tied pattern
-        ("B", [("service_change", False)]),  # first day of the new pattern
+        ("C", [("timetable_differs", False)]),  # matches neither tied pattern
+        ("B", [("timetable_differs", False)]),  # first day of the new pattern
         ("A", []),  # same as last week: regular, not listed
     ],
 )
@@ -1113,8 +1120,8 @@ def test_tied_baseline_guard(db_session, added, expected):
 
 
 @pytest.mark.smoke
-def test_schedule_change_run_is_a_service_change_not_exceptions(db_session):
-    """A new weekday pattern for two weeks is a schedule change, rendered as one run."""
+def test_schedule_change_run_is_listed_once_not_holiday_type(db_session):
+    """A new weekday pattern for two weeks is 'timetable differs', one run, no figure change."""
     _seed_snapshot(
         db_session,
         [
@@ -1124,7 +1131,7 @@ def test_schedule_change_run_is_a_service_change_not_exceptions(db_session):
     )
     snaps = {d.isoformat(): 9 for d in sc.period_dates(date(2026, 10, 19), date(2026, 10, 23))}
     out = sc.service_pattern_dates(db_session, snaps)
-    assert {p["kind"] for p in out} == {"service_change"}
+    assert {p["kind"] for p in out} == {"timetable_differs"}
     assert not any(p["holiday_type"] for p in out)
     runs = sc.group_pattern_runs(out)
     assert len(runs) == 1 and runs[0]["n_dates"] == len(out)
@@ -1314,6 +1321,7 @@ def _scope_card(wmata_tiers: dict, sfmta_tiers: dict) -> dict:
     for agency, tiers in (("wmata", wmata_tiers), ("sfmta", sfmta_tiers)):
         card["agencies"][agency]["ewt_scope"] = {"default_gate_sec": 900, "tiers": tiers}
     card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
+    card["method"]["notes_revision"] = sc.NOTES_REVISION  # like-for-like markers need the revision
     return card
 
 
@@ -1360,3 +1368,531 @@ def test_ewt_scope_equal_renders_no_like_for_like_line():
     assert comp["not_like_for_like_reasons"] == []
     md = sc.render_markdown(card)
     assert "not like-for-like" not in md
+
+
+# ---------------------------------------------------------------------------
+# Issue #271: peer-variant wording, feed-version hedge, service-pattern rule,
+# review leftovers
+# ---------------------------------------------------------------------------
+
+
+def _weeks_feed(session, reduced: list[date], hol_trips: int = 70) -> None:
+    """Snapshot 9: weekdays run WD (100 trips); each date in ``reduced`` swaps to HOL."""
+    rows = [_cal("WD", "MTWRF"), _cal("SAT", "S"), _cal("SUN", "U")]
+    for d in reduced:
+        rows += [_cal_date("WD", d, 2), _cal_date("HOL", d, 1)]
+    _seed_snapshot(session, rows)
+    _trips(session, "WD", 100)
+    _trips(session, "HOL", hol_trips)
+    _trips(session, "SAT", 60)
+    _trips(session, "SUN", 50)
+    session.commit()
+
+
+def _week(start: date, n: int = 5) -> list[date]:
+    """``n`` consecutive dates from ``start``."""
+    return [start + timedelta(days=i) for i in range(n)]
+
+
+def _patterns(session, dates: list[date]) -> dict[str, dict]:
+    """Service-pattern entries for ``dates`` (snapshot 9), keyed by ISO date."""
+    out = sc.service_pattern_dates(session, {d.isoformat(): 9 for d in dates})
+    return {p["date"]: p for p in out}
+
+
+@pytest.mark.smoke
+def test_service_pattern_masking_all_five_weekdays_reduced(db_session):
+    """A week with all five weekdays reduced is flagged against the neighbouring weeks.
+
+    The same-week median is itself reduced (70 trips), so no date would be
+    flagged against it; the rule falls back to the mean of the previous and
+    next weeks' weekday medians (100), and every date is holiday-type.
+    """
+    week = _week(date(2026, 10, 19))
+    _weeks_feed(db_session, week)
+    out = _patterns(db_session, week)
+    assert set(out) == {d.isoformat() for d in week}
+    for p in out.values():
+        assert (p["kind"], p["holiday_type"]) == ("reduced", True)
+        assert p["comparison_basis"] == "neighbouring_weeks"
+        assert p["comparison_trips"] == pytest.approx(100.0)
+        assert p["trip_ratio"] == pytest.approx(0.7)
+    assert "of the scheduled trips on weekdays of the neighbouring weeks" in sc._describe_pattern(
+        out["2026-10-21"]
+    )
+    # The footnote machinery sees them as holiday-type.
+    assert {p["date"] for p in out.values() if p["holiday_type"]} == {d.isoformat() for d in week}
+
+
+@pytest.mark.smoke
+def test_service_pattern_masking_four_of_five_reduced(db_session):
+    """Four reduced weekdays also trip the fallback; the fifth, normal day is not listed."""
+    week = _week(date(2026, 10, 19))
+    _weeks_feed(db_session, week[:4])
+    out = _patterns(db_session, week)
+    assert set(out) == {d.isoformat() for d in week[:4]}
+    assert all(p["kind"] == "reduced" for p in out.values())
+
+
+@pytest.mark.smoke
+def test_service_pattern_single_reduced_day_uses_same_week(db_session):
+    """One reduced weekday is judged against its own week, as before."""
+    _weeks_feed(db_session, [date(2026, 10, 21)])
+    out = _patterns(db_session, _week(date(2026, 10, 19)))
+    assert list(out) == ["2026-10-21"]
+    assert out["2026-10-21"]["comparison_basis"] == "same_week"
+    assert out["2026-10-21"]["kind"] == "reduced"
+
+
+@pytest.mark.smoke
+def test_service_pattern_two_week_break_is_not_masked_fallback(db_session):
+    """A reduction continuing into the next week is not a one-week dip: listed, not holiday-type.
+
+    The fallback needs the week to sit below BOTH neighbouring weeks, so a
+    timetable change (a step) and the first week of a two-week break stay
+    listed as "timetable differs" and leave the day-type split alone.
+    """
+    both = _week(date(2026, 10, 19)) + _week(date(2026, 10, 26))
+    _weeks_feed(db_session, both)
+    out = _patterns(db_session, _week(date(2026, 10, 19)))
+    assert {p["kind"] for p in out.values()} == {"timetable_differs"}
+    assert not any(p["holiday_type"] for p in out.values())
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("hol_trips", "kind", "holiday"),
+    [
+        (89, "reduced", True),  # under 90% of the same-week median
+        (90, "timetable_differs", False),  # exactly 90% is not under it
+        (100, "timetable_differs", False),  # a one-for-one swap
+        (130, "timetable_differs", False),  # added service is not holiday-type either
+    ],
+)
+def test_service_pattern_classifier_truth_table(db_session, hol_trips, kind, holiday):
+    """Reduced needs < 90% of the same-week weekday median; every other difference is one kind."""
+    _weeks_feed(db_session, [date(2026, 10, 21)], hol_trips=hol_trips)
+    out = _patterns(db_session, _week(date(2026, 10, 19)))
+    assert (out["2026-10-21"]["kind"], out["2026-10-21"]["holiday_type"]) == (kind, holiday)
+    if kind == "timetable_differs":
+        assert sc._describe_pattern(out["2026-10-21"]) == "timetable differs from the usual one"
+
+
+@pytest.mark.smoke
+def test_service_pattern_old_kinds_still_describe():
+    """Kinds written by older reports keep rendering."""
+    base = {"detail": "d", "runs_as": None, "trip_ratio": 1.0, "active_services": []}
+    assert "schedule change within the feed" in sc._describe_pattern(
+        {**base, "kind": "service_change"}
+    )
+    assert "timetable substitution" in sc._describe_pattern({**base, "kind": "substitution"})
+    assert "added service" in sc._describe_pattern({**base, "kind": "increased"})
+    assert "undetermined (d)" in sc._describe_pattern({**base, "kind": "undetermined"})
+
+
+@pytest.mark.smoke
+def test_method_text_states_masking_rule_only_when_revised():
+    """The method text gives the masking fallback with notes_revision >= 2, the old text without."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parent / "fixtures" / "scorecard"
+    card = json.loads((fixtures / "pre_completeness_2026-10.json").read_text())
+    old = sc.render_markdown(card)
+    assert "timetable that differs from the usual one" not in old
+    assert "a timetable substitution not seen on nearby dates" in old
+    card["method"]["notes_revision"] = 2
+    new = sc.render_markdown(card)
+    assert "is itself below 90% of both the previous and the next week's weekday" in new
+    assert "listed once as a timetable that differs from the usual one" in new
+    assert "a timetable substitution not seen on nearby dates" not in new
+
+
+# --- item 1: peer "without routes" description ---------------------------------
+
+
+@pytest.mark.smoke
+def test_route_modes_use_gtfs_route_type(db_session):
+    """Bus is route_type 3; other types are non-bus; unknown routes are None."""
+    db_session.add(GTFSSnapshot(snapshot_id=9, snapshot_date=_VALID_FROM, feed_version="M"))
+    db_session.flush()
+    for rid, rtype in (("14", "3"), ("F", "0"), ("N", "1")):
+        db_session.add(
+            Route(
+                route_id=rid, route_short_name=rid, route_type=rtype, snapshot_id=9, is_current=True
+            )
+        )
+    db_session.commit()
+    assert sc.route_modes(db_session, ["14", "F", "N", "ZZ"]) == {
+        "14": "bus",
+        "F": "non_bus",
+        "N": "non_bus",
+        "ZZ": None,
+    }
+
+
+def _outage_day_bundles(routes: list[str], outage: str = "2026-10-15") -> dict:
+    """Ten days of bundles for ``routes``: EWT 0 except a big outage day."""
+    from api.aggregations import _hydrate_overlay_row
+
+    out = {}
+    for n in range(1, 11):
+        iso = f"2026-10-{n + 10:02d}"
+        day = {}
+        for rid in routes:
+            bad = iso == outage
+            ov = _overlay(
+                rid,
+                iso,
+                obs=(7200.0, 25_920_000.0, 2) if bad else (1200.0, 360_000.0, 4),
+                sch=(7200.0, 6_480_000.0, 8) if bad else (1200.0, 360_000.0, 4),
+            )
+            day[rid] = _hydrate_overlay_row(ov)
+        out[iso] = day
+    return out
+
+
+@pytest.mark.smoke
+def test_dominating_date_names_the_single_date_that_clears_the_route():
+    """Removing the outage day alone ends the domination; removing a normal day does not."""
+    bundles = _outage_day_bundles(["A"])
+    assert sc.is_dominated(
+        "ewt",
+        sc.pool_route_metrics(bundles)["A"]["ewt_seconds"],
+        sc.pool_route_metrics(bundles)["A"]["ewt_median_day"],
+    )
+    assert sc.dominating_date("A", ["ewt"], bundles) == "2026-10-15"
+    # No outage: the route is never dominated, so no single date "clears" it... every
+    # removal leaves it undominated, which is ambiguous, hence None.
+    calm = _outage_day_bundles(["A"], outage="2026-10-99")
+    assert sc.dominating_date("A", ["ewt"], calm) is None
+
+
+def _dominated_card(db_session, entries: list[dict], metrics_moved: tuple[str, ...]) -> dict:
+    """Seeded card whose peer has dominated routes and a moved 'without routes' variant."""
+    _seed(db_session)
+    card = sc.build_scorecard(
+        {"wmata": db_session, "sfmta": db_session},
+        START,
+        END,
+        generated_at_utc=GENERATED,
+        annotations={"routes": [], "dates": []},
+    )
+    peer = card["agencies"]["sfmta"]
+    peer["dominated_routes"] = entries
+    for metric in metrics_moved:
+        peer["robustness"][metric].update(
+            {"moved": True, "routes_under_investigation": ["F"], "mean_excluding_routes": 1.0}
+        )
+    return card
+
+
+def _entry(
+    route_id: str, mode: str | None, date_: str | None, metrics: tuple[str, ...] = ("otp",)
+) -> dict:
+    """A dominated-route entry as `build_agency_section` writes it."""
+    return {
+        "route_id": route_id,
+        "metrics": list(metrics),
+        "issue": None,
+        "mode": mode,
+        "dominated_by_date": date_,
+    }
+
+
+def test_peer_variant_names_rail_lines_and_shared_date(db_session):
+    """The peer note names rail lines, scopes their effect by metric, and names a shared date."""
+    entries = [
+        _entry("F", "non_bus", "2026-10-21"),
+        _entry("K", "non_bus", "2026-10-21"),
+        _entry("14", "bus", "2026-10-21"),
+        _entry("9", "bus", None),
+    ]
+    card = _dominated_card(db_session, entries, ("otp", "ewt"))
+    md = sc.render_markdown(card)
+    summary = md.split("## WMATA Metrobus")[0]
+    otp_line = next(x for x in summary.splitlines() if "SFMTA (Muni) on-time performance" in x)
+    ewt_line = next(x for x in summary.splitlines() if "SFMTA (Muni) excess wait time" in x)
+    assert "4 routes; route detail not shown for peers" in otp_line
+    assert "2 of them are rail or streetcar lines (F, K), which this variant removes" in otp_line
+    assert "cannot affect this bus-only figure" in ewt_line
+    # The shared date is named per metric (see test_shared_date_is_counted_per_metric).
+    assert "3 of them (F, K, 14) are dominated by the single date 2026-10-21 alone" in otp_line
+    assert "single date" not in ewt_line  # only one bus route is flagged on it
+
+
+@pytest.mark.parametrize(
+    ("entries", "expected"),
+    [
+        ([{"route_id": "F", "metrics": ["otp"], "issue": None}], "(1 routes;"),  # older JSON
+        ([_entry("14", "bus", "2026-10-21"), _entry("9", "bus", "2026-10-22")], "(2 routes;"),
+    ],
+)
+def test_peer_variant_without_new_fields_or_findings_renders_as_before(
+    db_session, entries, expected
+):
+    """Entries lacking mode (older JSON), or with no rail and no shared date, add nothing."""
+    md = sc.render_markdown(_dominated_card(db_session, entries, ("otp",)))
+    assert f"{expected} route detail not shown for peers)" in md
+    assert "rail or streetcar" not in md and "single date" not in md
+
+
+# --- item 2: feed-version hedge -------------------------------------------------
+
+
+@pytest.mark.smoke
+def test_feed_version_sentence_is_hedged_when_revised():
+    """The inference about the earlier load is hedged; unrevised JSON keeps the old sentence."""
+    section = {
+        "display_name": "X",
+        "gtfs_feed_versions": [
+            {
+                "feed_version": "v",
+                "snapshot_id": 5,
+                "loaded_at_utc": "2026-11-24T19:05:26",
+                "dates": ["2026-09-01"],
+                "reasons": ["covers"],
+                "dates_computed_before_load": ["2026-09-01"],
+            }
+        ],
+    }
+    old = " ".join(sc._render_feed_versions(section))
+    new = " ".join(sc._render_feed_versions(section, rev=True))
+    assert "against an earlier load no longer retained" in old
+    assert "presumably against a content-identical load removed by the snapshot de-dup" in new
+    assert "does not check this" in new and "no longer retained" not in new
+    section["gtfs_feed_versions"][0]["dates_computed_before_load"] = []
+    assert sc._render_feed_versions(section, rev=True) == sc._render_feed_versions(section)
+
+
+# --- items 4, 8, 9: crosscheck label, exclusion coverage, like-for-like text ------
+
+
+def test_crosscheck_ewt_row_carries_mixed_label_when_revised(db_session):
+    """The sensitivity table's EWT row says "mixed method" for a mixed agency (revised only)."""
+    card = _mixed_card(db_session)
+    peer = card["agencies"]["sfmta"]
+    assert "(mixed method, see Summary)" in "\n".join(sc._render_crosscheck(peer, rev=True))
+    assert "mixed method" not in "\n".join(sc._render_crosscheck(peer))
+    capped = card["agencies"]["wmata"]
+    assert sc._render_crosscheck(capped, rev=True) == sc._render_crosscheck(capped)
+
+
+def test_exclusion_list_shows_stored_coverage(db_session):
+    """An exclusion shows its stored coverage when revised and stored; otherwise just the reason."""
+    _seed(db_session)
+    card = sc.build_scorecard(
+        {"wmata": db_session}, START, END, generated_at_utc=GENERATED, annotations=None
+    )
+    section = card["agencies"]["wmata"]
+    assert "2026-10-03 (partial; coverage 40.0%)" in "\n".join(
+        sc._render_data_quality(section, True)
+    )
+    assert "2026-10-03 (partial)" in "\n".join(sc._render_data_quality(section))
+    for row in section["daily"]:
+        row["coverage_pct"] = None
+    assert "2026-10-03 (partial)" in "\n".join(sc._render_data_quality(section, True))
+
+
+@pytest.mark.smoke
+def test_method_text_explains_like_for_like_and_config_scope_when_revised():
+    """The Method section explains like_for_like beside direction_robust and the config caveat."""
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parent / "fixtures" / "scorecard"
+    card = json.loads((fixtures / "pre_completeness_2026-10.json").read_text())
+    assert "like_for_like" not in sc.render_markdown(card)
+    card["method"]["notes_revision"] = 2
+    md = sc.render_markdown(card)
+    assert "`like_for_like`" in md and "`direction_robust`" in md
+    assert "can be true while `like_for_like` is false" in md
+    assert "read from the current `config/frequent_routes.yaml`" in md
+    assert "reported as undetermined rather than as equal" in md
+
+
+# --- item 10: scope guard -----------------------------------------------------------
+
+
+@pytest.mark.smoke
+def test_gate_scope_flags_unloadable_tiers_for_wmata(tmp_path, monkeypatch):
+    """A missing yaml makes WMATA's scope undetermined; a loaded one and other agencies are unchanged."""
+    from src import frequent_routes as fr
+
+    assert "tiers_unavailable" not in sc.ewt_gate_scope("wmata")  # real config loads
+    assert "tiers_unavailable" not in sc.ewt_gate_scope("sfmta")  # no designation, expected
+    monkeypatch.setenv("WMATA_FREQUENT_ROUTES_PATH", str(tmp_path / "missing.yaml"))
+    fr.reset_cache_for_tests()
+    try:
+        scope = sc.ewt_gate_scope("wmata")
+        assert scope == {"default_gate_sec": 900, "tiers": {}, "tiers_unavailable": True}
+        assert "tiers_unavailable" not in sc.ewt_gate_scope("sfmta")
+    finally:
+        monkeypatch.undo()
+        fr.reset_cache_for_tests()
+
+
+def test_undetermined_scope_is_not_like_for_like_and_says_so():
+    """Unloadable tiers: reason 'undetermined' (not 'differs'), JSON and rendered line say so."""
+    card = _scope_card({}, {})
+    card["agencies"]["wmata"]["ewt_scope"]["tiers_unavailable"] = True
+    card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
+    comp = card["comparison"]["sfmta"]["ewt"]
+    assert comp["like_for_like"] is False
+    assert comp["not_like_for_like_reasons"] == ["frequent_service_scope_undetermined"]
+    md = sc.render_markdown(card)
+    assert "could not be determined" in md
+    assert "Differences that are not like-for-like:" in md
+    assert "frequent-service scope differs" not in md
+    assert "(not like-for-like across agencies, see below)" in md
+
+
+@pytest.mark.smoke
+def test_scope_undetermined_truth_table():
+    """Only an explicit tiers_unavailable flag counts; absent flag or absent block does not."""
+    flagged = {"default_gate_sec": 900, "tiers": {}, "tiers_unavailable": True}
+    plain = {"default_gate_sec": 900, "tiers": {}}
+    assert sc.ewt_scope_undetermined(flagged, plain)
+    assert sc.ewt_scope_undetermined(plain, flagged)
+    assert not sc.ewt_scope_undetermined(plain, plain)
+    assert not sc.ewt_scope_undetermined(None, plain)
+
+
+# --- item 11: like-for-like markers in the peer section -----------------------------
+
+
+def test_peer_sections_carry_like_for_like_marker_when_false():
+    """The peer's KPI row, day-type row and sensitivity table are marked, with footnotes."""
+    card = _scope_card({"medium_freq": {"gate_sec": 1200, "n_routes": 3}}, {})
+    md = sc.render_markdown(card)
+    marker = (
+        "Excess wait time (frequent service) (not like-for-like with WMATA Metrobus, see Summary)"
+    )
+    peer = md.split("## SFMTA (Muni) (comparison, headline only)")[1].split("## Method")[0]
+    assert peer.count(f"| {marker} |") == 2  # KPI row and day-type row
+    assert md.split("## Method")[1].count(f"| {marker} |") == 1  # peer's sensitivity table
+    assert peer.count("Note: excess wait time here is not like-for-like with WMATA Metrobus") == 2
+    subject = md.split("## WMATA Metrobus\n")[1].split("## Best and worst routes")[0]
+    assert "not like-for-like with" not in subject  # the subject section is not marked
+
+
+@pytest.mark.smoke
+def test_like_for_like_marker_absent_or_true_renders_nothing_extra():
+    """like_for_like true, or the key absent (older JSON), adds no marker or footnote."""
+    equal = sc.render_markdown(_scope_card({}, {}))
+    assert "not like-for-like with" not in equal
+    card = _scope_card({"medium_freq": {"gate_sec": 1200, "n_routes": 3}}, {})
+    for by_metric in card["comparison"].values():
+        for key in ("like_for_like", "not_like_for_like_reasons"):
+            by_metric["ewt"].pop(key)
+    assert "not like-for-like with" not in sc.render_markdown(card)
+
+
+@pytest.mark.smoke
+def test_pr281_era_report_fixture_rerenders_byte_identical():
+    """The October report as published by PR #281 (has ``like_for_like`` but no ``notes_revision``).
+
+    Regression for review finding F1: new wording driven by a field that
+    pre-revision JSON can already contain must still be gated on
+    ``method.notes_revision``.
+    """
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parent / "fixtures" / "scorecard"
+    card = json.loads((fixtures / "pr281_era_2026-10.json").read_text())
+    assert "notes_revision" not in card["method"]
+    assert sc.render_markdown(card) == (fixtures / "pr281_era_2026-10.md").read_text()
+
+
+def test_shared_date_is_counted_per_metric(db_session):
+    """Two rail lines share a dominating date on OTP: the OTP note names it, the EWT note does not."""
+    entries = [
+        _entry("F", "non_bus", "2026-10-21", ("otp",)),
+        _entry("K", "non_bus", "2026-10-21", ("otp",)),
+        _entry("14", "bus", None, ("ewt",)),
+    ]
+    md = sc.render_markdown(_dominated_card(db_session, entries, ("otp", "ewt", "bunching")))
+    summary = md.split("## WMATA Metrobus")[0]
+    line = {
+        m: next(x for x in summary.splitlines() if f"SFMTA (Muni) {m}" in x)
+        for m in ("on-time performance", "excess wait time", "bunching rate")
+    }
+    assert (
+        "2 of them (F, K) are dominated by the single date 2026-10-21 alone"
+        in line["on-time performance"]
+    )
+    for m in ("excess wait time", "bunching rate"):
+        assert "cannot affect this bus-only figure" in line[m]
+        assert "single date" not in line[m]
+
+
+def test_bus_routes_sharing_a_date_on_ewt_are_named_for_ewt_only(db_session):
+    """Two bus routes flagged on EWT share a date: named in the EWT note, not in the OTP note."""
+    entries = [
+        _entry("14", "bus", "2026-10-21", ("ewt",)),
+        _entry("9", "bus", "2026-10-21", ("ewt",)),
+    ]
+    md = sc.render_markdown(_dominated_card(db_session, entries, ("otp", "ewt")))
+    summary = md.split("## WMATA Metrobus")[0]
+    ewt = next(x for x in summary.splitlines() if "SFMTA (Muni) excess wait time" in x)
+    otp = next(x for x in summary.splitlines() if "SFMTA (Muni) on-time performance" in x)
+    assert "2 of them (14, 9) are dominated by the single date 2026-10-21 alone" in ewt
+    assert "single date" not in otp
+
+
+@pytest.mark.smoke
+def test_pattern_runs_split_by_day_type_when_revised():
+    """A Saturday no longer joins a weekday run (revised reports); older reports keep one run."""
+    pats = [
+        {
+            "date": f"2026-09-{d:02d}",
+            "kind": "timetable_differs",
+            "day_type": "saturday" if d == 12 else "weekday",
+            "active_services": ["X"],
+        }
+        for d in (8, 9, 10, 11, 12)
+    ]
+    runs = sc.group_pattern_runs(pats, by_day_type=True)
+    assert [(r["start"], r["end"], r["day_types"]) for r in runs] == [
+        ("2026-09-08", "2026-09-11", ["weekday"]),
+        ("2026-09-12", "2026-09-12", ["saturday"]),
+    ]
+    old = sc.group_pattern_runs(pats)
+    assert len(old) == 1 and old[0]["day_types"] == ["weekday", "saturday"]
+
+
+@pytest.mark.smoke
+def test_method_only_difference_with_robust_direction_has_a_summary_line():
+    """The marker's "see Summary" target exists when only the EWT method differs (F7)."""
+    card = _scope_card({}, {})
+    comp = card["comparison"]["sfmta"]["ewt"]
+    comp.update(
+        {
+            "like_for_like": False,
+            "not_like_for_like_reasons": ["ewt_method_differs"],
+            "method_comparable": False,
+            "direction_robust": True,
+        }
+    )
+    md = sc.render_markdown(card)
+    summary = md.split("## WMATA Metrobus")[0]
+    assert "(not like-for-like with WMATA Metrobus, see Summary)" in md
+    assert "Differences that are not like-for-like:" in summary
+    assert "not all computed under the same method" in summary
+    assert "its direction is the same under every variant" in summary
+    assert "Differences that are not robust:" not in summary
+    # Unrevised JSON gets neither marker nor line.
+    del card["method"]["notes_revision"]
+    old = sc.render_markdown(card)
+    assert "not like-for-like" not in old
+
+
+@pytest.mark.smoke
+def test_method_text_states_masking_limitation_and_undetermined_wording():
+    """Revised Method names the two-week/edge limitation; undetermined line covers empty tiers."""
+    card = _scope_card({}, {})
+    md = sc.render_markdown(card)
+    assert "a reduced stretch of two or more consecutive weeks, or a reduced week at the edge" in md
+    assert "lists no medium-frequency routes" in md  # Method sentence
+    card["agencies"]["wmata"]["ewt_scope"]["tiers_unavailable"] = True
+    card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
+    md = sc.render_markdown(card)
+    assert "could not be loaded, or lists no medium-frequency routes, when this report" in md
