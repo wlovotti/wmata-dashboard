@@ -26,11 +26,17 @@
 #   scripts/backfill_june_tu_truncation.sh --date 2026-06-14            # dry run, pilot
 #   nohup scripts/backfill_june_tu_truncation.sh --date 2026-06-14 --apply &
 #   nohup scripts/backfill_june_tu_truncation.sh --apply &              # 06-14..07-03
-# Note: if a date's derive also reports D-1 (owl-anchor attribution writes some
-# rows under the previous service date), D-1's four downstream pipelines are re-run
-# after D's, as run_daily_batch does — D-1 may be outside --start/--end.
+# Snapshot: each date is pinned to the GTFS snapshot src/gtfs_versioning.py:
+# resolve_gtfs_snapshot_for_date picks for it (what run_daily_batch does; the
+# --gtfs-snapshot-id flag is omitted when that is the current snapshot). On this
+# window that is 12 through 2026-06-20 and 19 from 06-21 (the issue body's "pin 12
+# for the whole window" is wrong after 06-20). --snapshot-id N overrides for ALL
+# dates and is refused for a date outside that snapshot's calendar range.
+# Safeguards: per-snapshot preflight (rows exist), fail-closed on any service
+# date other than D in the derive's marker, and a re-derived-fraction gate right
+# after derive (before any aggregate is touched).
 # Options: --start D --end D (default 2026-06-14..2026-07-03), --date D,
-#          --snapshot-id N (default 12), --apply, --keep-raw.
+#          --snapshot-id N (explicit override; default: resolved per date), --apply, --keep-raw.
 #
 # bash 3.2 compatible (macOS /bin/bash): no namerefs, no associative arrays.
 set -uo pipefail
@@ -47,16 +53,23 @@ cd "$(dirname "$0")/.." || exit 1
 # truncated ones stop at ~01:07. Raise/lower if a weekend tail differs.
 MIN_TAIL_UTC_HOUR=5
 
+# OWNER TUNABLE: right after derive, at least this fraction of D's
+# source='trip_update' rows must have been (re)written by THIS derive
+# (derived_at >= pre-derive timestamp). A derive pinned to the wrong snapshot
+# rewrites only a few percent (2026-06-21 under pin 12: 3.5%); a correct one ~100%.
+MIN_REDERIVED_FRACTION=0.90
+
 ARCHIVE_DIR="archive/raw_snapshots"
 STATE_PIPELINES="derive_stop_events_from_state aggregate_runs compute_bunching upsert_system_metrics_daily upsert_route_metrics_overlay"
 
 START="2026-06-14"
 END="2026-07-03"
-SNAPSHOT_ID="12"
+SNAPSHOT_OVERRIDE=""   # empty = resolve per date
+CUR_SNAP=""            # snapshot id chosen for the date being processed
+CUR_FLAG=""            # "--gtfs-snapshot-id N" or empty (current snapshot)
 APPLY=0
 KEEP_RAW=0
 LOG=""
-SHIFT_DATE=""
 TARGET_DESC=""
 OURS_FILE=""   # names of raw files this script downloaded (one per line)
 
@@ -137,18 +150,18 @@ q() {
 }
 
 preflight_snapshot() {
-  # preflight_snapshot — exit 1 unless routes, trips and calendar each have
-  # rows for snapshot_id=$SNAPSHOT_ID (a missing snapshot makes derive/aggregate
-  # select zero routes and exit 0, after which the rollups would recompute the
-  # kept aggregates against an empty schedule).
-  local t n
+  # preflight_snapshot <id> — exit 1 unless routes, trips and calendar each have
+  # rows for that snapshot (a missing snapshot makes derive/aggregate select zero
+  # routes and exit 0, after which the rollups would recompute the kept
+  # aggregates against an empty schedule).
+  local sid="$1" t n
   for t in routes trips calendar; do
-    n="$(q "select count(*) from $t where snapshot_id = $SNAPSHOT_ID")" || exit 1
+    n="$(q "select count(*) from $t where snapshot_id = $sid")" || exit 1
     if [ "${n:-0}" -le 0 ]; then
-      echo "PREFLIGHT FAILED: GTFS snapshot $SNAPSHOT_ID has no rows in $t (see gtfs_snapshots); refusing to run." >&2
+      echo "PREFLIGHT FAILED: GTFS snapshot $sid has no rows in $t (see gtfs_snapshots); refusing to run." >&2
       exit 1
     fi
-    say "preflight: snapshot $SNAPSHOT_ID $t rows = $n"
+    say "preflight: snapshot $sid $t rows = $n"
   done
 }
 
@@ -170,13 +183,59 @@ dates_in_range() {
   q "select d::date::text from generate_series(date '$1', date '$2', interval '1 day') d"
 }
 
+choose_snapshot() {
+  # choose_snapshot <date> — set CUR_SNAP / CUR_FLAG for the date. Default:
+  # src.gtfs_versioning.resolve_gtfs_snapshot_for_date against the pipelines'
+  # database, exactly as run_daily_batch does (CUR_FLAG empty when the choice is
+  # the current snapshot, i.e. override_id is None). With --snapshot-id N: that
+  # snapshot for every date, always passed explicitly, and rc 1 if the date lies
+  # outside the snapshot's calendar range (min start_date..max end_date).
+  local d="$1" out lo hi dn
+  if [ -n "$SNAPSHOT_OVERRIDE" ]; then
+    CUR_SNAP="$SNAPSHOT_OVERRIDE"; CUR_FLAG="--gtfs-snapshot-id $CUR_SNAP"
+    out="$(q "select coalesce(min(start_date),'')||' '||coalesce(max(end_date),'') from calendar where snapshot_id = $CUR_SNAP")"
+    lo="${out% *}"; hi="${out#* }"
+    dn="$(echo "$d" | tr -d -)"
+    if [ -z "$lo" ] || [ "$dn" -lt "$lo" ] || [ "$dn" -gt "$hi" ]; then
+      echo "SNAPSHOT REFUSED: $d is outside snapshot $CUR_SNAP's calendar range ($lo..$hi); drop --snapshot-id to resolve per date." >&2
+      return 1
+    fi
+    return 0
+  fi
+  out="$(uv run python - "$d" <<'PY'
+import sys
+from datetime import date
+
+from dotenv import find_dotenv, load_dotenv
+
+from src.agency_config import load_agency_config, resolve_agency_db_url
+from src.database import get_session
+from src.gtfs_versioning import resolve_gtfs_snapshot_for_date
+
+load_dotenv(find_dotenv(usecwd=True))
+cfg = load_agency_config("wmata")
+db = get_session(db_url=resolve_agency_db_url(cfg))
+try:
+    c = resolve_gtfs_snapshot_for_date(db, date.fromisoformat(sys.argv[1]), cfg.timezone)
+finally:
+    db.close()
+if c.snapshot_id is None:
+    sys.exit("no usable GTFS snapshot")
+print(c.snapshot_id, c.override_id if c.override_id is not None else "-")
+PY
+)" || { echo "cannot resolve a GTFS snapshot for $d" >&2; return 1; }
+  CUR_SNAP="${out%% *}"
+  if [ "${out#* }" = "-" ]; then CUR_FLAG=""; else CUR_FLAG="--gtfs-snapshot-id ${out#* }"; fi
+}
+
 snap_args() {
-  # snap_args <pipeline> <snapshot_id> — echo "--gtfs-snapshot-id N". Unlike
-  # local_recovery_2026_07.sh this FAILS (rc 1) if the pipeline does not
-  # advertise the flag: silently omitting it would derive June against
-  # is_current (the wrong schedule).
+  # snap_args <pipeline> — echo the current date's snapshot flag ($CUR_FLAG), or
+  # nothing when the choice is the current snapshot (run_daily_batch's rule).
+  # FAILS (rc 1) if a flag is needed but the pipeline does not advertise it:
+  # silently omitting it would derive against the wrong schedule.
+  [ -z "$CUR_FLAG" ] && return 0
   if uv run python "pipelines/$1.py" --help 2>/dev/null | grep -q "gtfs-snapshot-id"; then
-    echo "--gtfs-snapshot-id $2"
+    echo "$CUR_FLAG"
   else
     echo "pipelines/$1.py has no --gtfs-snapshot-id flag" >&2
     return 1
@@ -252,8 +311,11 @@ delete_ours() {
 }
 
 verify_after() {
-  # verify_after <date> <before_count> — apply the AFTER checks; rc 1 on failure.
-  local d="$1" bcount="$2" d1 stats acount amax ok
+  # verify_after <date> <before_count> <since_utc> — AFTER checks, run right
+  # after derive and before any aggregate is touched; rc 1 on failure: tail
+  # reaches the threshold, count did not drop, and at least
+  # MIN_REDERIVED_FRACTION of the rows were rewritten by this derive.
+  local d="$1" bcount="$2" since="$3" d1 stats acount amax ok nre frac
   d1="$(next_day "$d")"
   stats="$(tu_stats "$d")"
   acount="${stats%%|*}"; amax="${stats#*|}"
@@ -267,74 +329,68 @@ verify_after() {
     say "VERIFY FAILED $d: trip_update row count dropped ($bcount -> $acount)"
     return 1
   fi
+  nre="$(q "select count(*) from stop_events where service_date = '$d' and source = 'trip_update' and derived_at >= timestamp '$since'")"
+  frac="$(q "select coalesce(round($nre::numeric / nullif($acount,0), 4), 0)::text")"
+  say "re-derived by this derive: $nre of $acount rows (fraction $frac, minimum $MIN_REDERIVED_FRACTION)"
+  ok="$(q "select ($frac >= $MIN_REDERIVED_FRACTION)::text")"
+  if [ "$ok" != "true" ]; then
+    say "VERIFY FAILED $d: only fraction $frac of the rows were re-derived (< $MIN_REDERIVED_FRACTION) — almost certainly the wrong GTFS snapshot (snapshot $CUR_SNAP); nothing was aggregated"
+    return 1
+  fi
   return 0
 }
 
 classify_marker() {
-  # classify_marker <D> <D-1> <csv> — pure parser for a derive's
-  # SERVICE_DATES_WRITTEN list (comma-separated dates). Echoes one word:
-  #   ok     only D reported
-  #   shift  D and D-1 reported (owl-anchor attribution; the normal pipeline,
-  #          run_daily_batch, aggregates the union of reported dates)
-  #   fail   D missing, empty, or any date other than D / D-1 present
-  local d="$1" dm1="$2" csv="$3" t has_d=0 has_dm1=0
+  # classify_marker <D> <csv> — pure parser for a derive's SERVICE_DATES_WRITTEN
+  # list. Echoes "ok" only when D is the sole date; otherwise "fail" (D missing,
+  # empty, or any other date present).
+  local d="$1" csv="$2" t has_d=0
   for t in $(echo "$csv" | tr ',' ' '); do
-    if [ "$t" = "$d" ]; then has_d=1
-    elif [ "$t" = "$dm1" ]; then has_dm1=1
-    else echo fail; return 0
-    fi
+    if [ "$t" = "$d" ]; then has_d=1; else echo fail; return 0; fi
   done
-  [ "$has_d" -eq 1 ] || { echo fail; return 0; }
-  if [ "$has_dm1" -eq 1 ]; then echo shift; else echo ok; fi
+  if [ "$has_d" -eq 1 ]; then echo ok; else echo fail; fi
 }
 
 check_written_dates() {
-  # check_written_dates <D> <D-1> <derive_start_utc> — read the last
-  # SERVICE_DATES_WRITTEN marker in this run's log (the derive just ran) and
-  # classify it. D alone: rc 0, SHIFT_DATE empty. D and D-1: rc 0, SHIFT_DATE
-  # set to D-1 (caller re-aggregates it after D's own pipelines) with a NOTE
-  # (incl. rows this derive wrote under D-1, when countable). Anything else
-  # (no marker, D missing, another date): rc 1.
-  local d="$1" dm1="$2" since="$3" line csv verdict n
-  SHIFT_DATE=""
+  # check_written_dates <D> — fail closed (rc 1) unless the last
+  # SERVICE_DATES_WRITTEN marker in this run's log (the derive just ran) names
+  # only D. For WMATA another date has so far always meant a wrong GTFS snapshot
+  # (2026-06-21 under pin 12 wrote 80 bogus rows under 06-20), never a legitimate
+  # owl shift.
+  local d="$1" line csv
   line="$(grep '^SERVICE_DATES_WRITTEN:' "$LOG" | tail -1)"
   if [ -z "$line" ]; then
     say "VERIFY FAILED $d: derive printed no SERVICE_DATES_WRITTEN marker"
     return 1
   fi
   csv="${line#SERVICE_DATES_WRITTEN:}"
-  verdict="$(classify_marker "$d" "$dm1" "$csv")"
-  case "$verdict" in
-    ok) return 0 ;;
-    shift)
-      n="$(q "select count(*) from stop_events where service_date = '$dm1' and source = 'trip_update' and derived_at >= timestamp '$since'" 2>/dev/null)"
-      say "NOTE $d: derive also wrote ${n:-?} trip_update row(s) under $dm1 (owl-anchor attribution, as the normal pipeline allows). $dm1's runs/rollups are now stale, so after $d's pipelines this script re-aggregates $dm1 with snapshot $SNAPSHOT_ID, like run_daily_batch. $dm1 may lie outside --start/--end; that is intended."
-      SHIFT_DATE="$dm1"
-      return 0 ;;
-    *)
-      say "VERIFY FAILED $d: derive reported service dates '$csv' — expected only $d (or $d and $dm1); other dates' runs/rollups would be stale; investigate"
-      return 1 ;;
-  esac
+  if [ "$(classify_marker "$d" "$csv")" != "ok" ]; then
+    say "VERIFY FAILED $d: derive reported service dates '$csv' — expected only $d. For WMATA this has so far always meant a wrong GTFS snapshot (snapshot $CUR_SNAP); the other dates' rows are wrong/stale. Nothing was aggregated."
+    return 1
+  fi
+  return 0
 }
 
 downstream_pipelines() {
   # downstream_pipelines <date> — run the four post-derive pipelines for one
   # service date (aggregate_runs, compute_bunching, the two rollups), pinned
-  # to the snapshot; rc 1 on the first failure.
+  # to the date's snapshot (CUR_FLAG); rc 1 on the first failure.
   local d="$1" p snap
   for p in aggregate_runs compute_bunching upsert_system_metrics_daily upsert_route_metrics_overlay; do
-    snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
+    snap="$(snap_args "$p")" || return 1
     # shellcheck disable=SC2086
-    run "$p $d snap$SNAPSHOT_ID" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
+    run "$p $d snap$CUR_SNAP" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
   done
 }
 
 process_date() {
   # process_date <date> — steps 1-6 for one service date; rc 1 on any failure.
-  local d="$1" d1 dm1 before bcount bmax bstamp astamp mstamp nstamp since p snap
+  local d="$1" d1 before bcount bmax bstamp astamp since p snap pin
   d1="$(next_day "$d")"
-  dm1="$(q "select (date '$d' - 1)::text")"
-  say "=== service date $d (raw files: UTC $d + $d1, snapshot $SNAPSHOT_ID) ==="
+  choose_snapshot "$d" || return 1
+  pin="pinned via ${CUR_FLAG:-<none>}"
+  [ -z "$CUR_FLAG" ] && pin="current snapshot, no flag"
+  say "=== service date $d (raw files: UTC $d + $d1, snapshot $CUR_SNAP, $pin) ==="
   before="$(tu_stats "$d")"
   bcount="${before%%|*}"; bmax="${before#*|}"
   bstamp="$(quality_stamp "$d")"
@@ -346,11 +402,10 @@ process_date() {
     say "would run:"
     say "  uv run python pipelines/replay_archive_to_state.py --date $d --force"
     for p in $STATE_PIPELINES; do
-      snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
+      snap="$(snap_args "$p")" || return 1
       say "  uv run python pipelines/$p.py --all-routes --date $d $snap"
     done
-    say "  (if the derive reports service date $dm1 too, $dm1 is then re-aggregated with the same four pipelines + snapshot pin, even outside --start/--end)"
-    say "would verify: max observed_arrival_ts >= $d1 ${MIN_TAIL_UTC_HOUR}:00 UTC and count >= $bcount"
+    say "would verify right after derive (before aggregates): marker names only $d; tail >= $d1 ${MIN_TAIL_UTC_HOUR}:00 UTC; count >= $bcount; >= $MIN_REDERIVED_FRACTION of rows re-derived"
     say "would delete: raw files this script downloaded for UTC $d (D+1 kept for the next date)"
     return 0
   fi
@@ -360,23 +415,15 @@ process_date() {
   run "fetch UTC $d1" s3_helper fetch "$d1" || return 1
   run "replay $d" uv run python pipelines/replay_archive_to_state.py --date "$d" --force || return 1
   since="$(q "select (now() at time zone 'utc')::text")"
-  snap="$(snap_args derive_stop_events_from_state "$SNAPSHOT_ID")" || return 1
+  snap="$(snap_args derive_stop_events_from_state)" || return 1
   # shellcheck disable=SC2086
-  run "derive_stop_events_from_state $d snap$SNAPSHOT_ID" uv run python pipelines/derive_stop_events_from_state.py --all-routes --date "$d" $snap || return 1
-  check_written_dates "$d" "$dm1" "$since" || return 1
+  run "derive_stop_events_from_state $d snap$CUR_SNAP" uv run python pipelines/derive_stop_events_from_state.py --all-routes --date "$d" $snap || return 1
+  check_written_dates "$d" || return 1
   # Gate: confirm the derive worked BEFORE any aggregate is touched.
-  verify_after "$d" "$bcount" || return 1
+  verify_after "$d" "$bcount" "$since" || return 1
   downstream_pipelines "$d" || return 1
   astamp="$(quality_stamp "$d")"
   [ "${astamp%%|*}" != "${bstamp%%|*}" ] && say "WARNING $d: data_quality stamp changed ($bstamp -> $astamp) — a now-assessable feed gap demoted it; review before relying on the date"
-  if [ -n "$SHIFT_DATE" ]; then
-    mstamp="$(quality_stamp "$SHIFT_DATE")"
-    say "BEFORE $SHIFT_DATE stamp: $mstamp (re-aggregating after $d's derive wrote rows under it)"
-    downstream_pipelines "$SHIFT_DATE" || return 1
-    nstamp="$(quality_stamp "$SHIFT_DATE")"
-    say "AFTER  $SHIFT_DATE stamp: $nstamp"
-    [ "${nstamp%%|*}" != "${mstamp%%|*}" ] && say "WARNING $SHIFT_DATE: data_quality stamp changed ($mstamp -> $nstamp); review before relying on the date"
-  fi
   delete_ours "$d"
   return 0
 }
@@ -390,7 +437,7 @@ while [ $# -gt 0 ]; do
     --start) START="${2:-}"; shift 2 ;;
     --end) END="${2:-}"; shift 2 ;;
     --date) START="${2:-}"; END="${2:-}"; shift 2 ;;
-    --snapshot-id) SNAPSHOT_ID="${2:-}"; shift 2 ;;
+    --snapshot-id) SNAPSHOT_OVERRIDE="${2:-}"; shift 2 ;;
     --apply) APPLY=1; shift ;;
     --keep-raw) KEEP_RAW=1; shift ;;
     -h|--help) usage ;;
@@ -398,7 +445,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 check_date "$START"; check_date "$END"
-case "$SNAPSHOT_ID" in ''|*[!0-9]*) echo "bad --snapshot-id" >&2; exit 2 ;; esac
+case "$SNAPSHOT_OVERRIDE" in *[!0-9]*) echo "bad --snapshot-id" >&2; exit 2 ;; esac
 
 resolve_db
 if [ "$APPLY" -eq 1 ]; then
@@ -411,10 +458,16 @@ if [ "$APPLY" -eq 1 ]; then
   say "*** route overlay, bunching) on the database the pipelines target ($TARGET_DESC) for $START..$END."
   say "*** docs/MIGRATIONS.md requires a backup first. Proceeding without a prompt."
 else
-  say "DRY RUN (no --apply): reads only, writes nothing. Range $START..$END, snapshot $SNAPSHOT_ID."
+  say "DRY RUN (no --apply): reads only, writes nothing. Range $START..$END, snapshot ${SNAPSHOT_OVERRIDE:-resolved per date}."
   say "target database (from DATABASE_URL, same as the pipelines): $TARGET_DESC"
 fi
-preflight_snapshot
+# Pre-pass: choose each date's snapshot (refusing out-of-range overrides) and
+# preflight each distinct snapshot once.
+SEEN=" "
+for d in $(dates_in_range "$START" "$END"); do
+  choose_snapshot "$d" || exit 1
+  case "$SEEN" in *" $CUR_SNAP "*) ;; *) preflight_snapshot "$CUR_SNAP"; SEEN="$SEEN$CUR_SNAP " ;; esac
+done
 
 LAST=""
 for d in $(dates_in_range "$START" "$END"); do
