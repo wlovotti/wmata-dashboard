@@ -49,7 +49,7 @@ figure the Markdown prints is in the JSON.
 from __future__ import annotations
 
 import statistics
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date as date_type
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -73,6 +73,7 @@ from src.agency_config import CONFIG_DIR as AGENCY_CONFIG_DIR
 from src.agency_config import load_agency_config
 from src.data_completeness import MIN_COVERAGE_FOR_MATERIALIZATION, agency_coverage_threshold
 from src.ewt import (
+    BUS_ROUTE_TYPE,
     EWT_LONG_GAP_RULE_SINCE_UTC,
     MAX_OBSERVED_HEADWAY_SEC,
     _day_type_for,
@@ -685,51 +686,67 @@ class _ServiceCalendar:
             return "tie", top
         return "unique", top
 
-    def recurs(self, d: date_type, snapshot_id: int | None, active: frozenset[str]) -> bool:
-        """True when ``active`` is a recurring pattern rather than a one-off on ``d``.
+    def week_weekday_median(self, week_start: date_type, snapshot_id: int | None) -> float | None:
+        """Median scheduled trips over the Monday-Friday dates of one week with service.
 
-        Recurring means another date of the same day type in the same
-        Monday-Sunday week runs the same set, or the same weekday one week
-        before or after does -- i.e. the set persists, as after a schedule
-        change inside a feed. An alternate timetable used on scattered dates
-        (WMATA's service 1 on 10/13 and 11/03, three weeks apart) does not
-        persist and stays a substitution. Holiday-type dates are detected
-        before this check.
+        None when fewer than two of the week's weekdays have scheduled service.
         """
-        if not active:
-            return False
-        day_type = _day_type_for(d)
-        week_start = d - timedelta(days=d.weekday())
-        for offset in range(7):
-            other = week_start + timedelta(days=offset)
-            if other != d and _day_type_for(other) == day_type:
-                if self.active(other, snapshot_id) == active:
-                    return True
-        return any(self.active(d + timedelta(weeks=k), snapshot_id) == active for k in (-1, 1))
-
-    def comparison_trips(self, d: date_type, snapshot_id: int | None) -> int | None:
-        """Median scheduled trips on comparable dates, or None with fewer than two.
-
-        Weekday: the other weekdays of the same Monday-Friday week. Weekend
-        day: the same weekday +/- 1..N weeks. Dates with no scheduled service
-        are ignored.
-        """
-        if _day_type_for(d) == "weekday":
-            week_start = d - timedelta(days=d.weekday())
-            others = [week_start + timedelta(days=i) for i in range(5)]
-        else:
-            others = [
-                d + timedelta(weeks=k)
-                for k in range(-SERVICE_BASELINE_WEEKS, SERVICE_BASELINE_WEEKS + 1)
-            ]
         counts = [
             self.trips(snapshot_id, s)
-            for o in others
-            if o != d
-            for s in [self.active(o, snapshot_id)]
+            for i in range(5)
+            for s in [self.active(week_start + timedelta(days=i), snapshot_id)]
             if s
         ]
         return statistics.median(counts) if len(counts) >= 2 else None
+
+    def comparison_trips(
+        self, d: date_type, snapshot_id: int | None
+    ) -> tuple[float | None, str | None]:
+        """Reference scheduled-trip count for ``d`` and its basis, or ``(None, None)``.
+
+        Weekend day: the median over the same weekday +/- 1..N weeks
+        (basis ``"nearby_weeks"``). Weekday: the median of the other
+        weekdays of the same Monday-Friday week (basis ``"same_week"``),
+        except when that median is itself reduced -- the masking case, where
+        most of the week is a holiday or break so the week cannot be the
+        yardstick for its own members. The same-week median counts as
+        reduced when it is below ``1 - SERVICE_TRIP_RATIO_TOLERANCE`` of the
+        weekday median of BOTH the previous and the next week (each needs
+        two weekdays with service and a positive median); the reference is
+        then the mean of those two weeks' weekday medians (basis
+        ``"neighbouring_weeks"``). A one-sided drop is a timetable change,
+        not a dip, and keeps the same-week reference. Dates with no
+        scheduled service are ignored; fewer than two usable comparison dates
+        gives ``(None, None)``.
+        """
+        if _day_type_for(d) != "weekday":
+            counts = [
+                self.trips(snapshot_id, s)
+                for k in range(-SERVICE_BASELINE_WEEKS, SERVICE_BASELINE_WEEKS + 1)
+                if k != 0
+                for s in [self.active(d + timedelta(weeks=k), snapshot_id)]
+                if s
+            ]
+            return (statistics.median(counts), "nearby_weeks") if len(counts) >= 2 else (None, None)
+        week_start = d - timedelta(days=d.weekday())
+        counts = [
+            self.trips(snapshot_id, s)
+            for i in range(5)
+            if (week_start + timedelta(days=i)) != d
+            for s in [self.active(week_start + timedelta(days=i), snapshot_id)]
+            if s
+        ]
+        if len(counts) < 2:
+            return None, None
+        same_week = statistics.median(counts)
+        neighbours = [
+            self.week_weekday_median(week_start + timedelta(weeks=k), snapshot_id) for k in (-1, 1)
+        ]
+        if all(n for n in neighbours) and all(
+            same_week < (1 - SERVICE_TRIP_RATIO_TOLERANCE) * n for n in neighbours
+        ):
+            return statistics.mean(neighbours), "neighbouring_weeks"
+        return same_week, "same_week"
 
     def weekend_set(self, d: date_type, snapshot_id: int | None, day_type: str) -> frozenset[str]:
         """The service set of the Saturday or Sunday in ``d``'s Monday-Sunday week."""
@@ -755,33 +772,36 @@ def service_pattern_dates(
     Works for feeds that express regular service through ``calendar`` (WMATA)
     and for feeds that add each weekday through ``calendar_dates`` type-1
     rows (SFMTA): it compares *active* service sets and scheduled-trip
-    counts, never raw exception rows. Checks, in order:
+    counts, never raw exception rows. Rule, in order (issue #271):
 
     1. ``feed_not_covering`` -- the resolved feed does not schedule the date
        (snapshot resolution fell back, per ``reason_by_date``, or the active
        set is empty although the system row shows observed service, per
        ``observed_service_dates``). Pattern unknown; not holiday-type.
-    2. Holiday-type, judged locally so schedule changes nearby don't matter:
-       ``other_day_type`` (a weekday running the same week's Saturday or
-       Sunday set), ``no_service`` (nothing scheduled, feed covers it),
-       ``reduced`` (scheduled trips below ``1 - SERVICE_TRIP_RATIO_TOLERANCE``
-       of the median of comparable dates, see `comparison_trips`).
-    Between 1 and 2, a date running the unique usual set for its weekday
-    (most common within +/- N weeks) is regular and not listed -- so a feed
-    whose weekdays and weekends share one service id is not misread.
-
-    3. Against that usual set: ``service_change``
-       when the set recurs (`_ServiceCalendar.recurs`) or is one of tied
-       usual sets -- a schedule change inside the feed, not an exception;
-       ``undetermined`` when no usual set can be established (no
-       neighbour with service, or a tie the date does not match) and the
-       set does not recur; ``increased`` when trips exceed the comparison
-       by more than the tolerance; else ``substitution`` (a one-off swap of
-       service ids with a comparable trip count).
+    2. A date running the unique usual set for its weekday (the most common
+       non-empty set on that weekday within +/- ``SERVICE_BASELINE_WEEKS``
+       weeks; with a tie, one of the tied sets that matches the previous
+       week's date, or the next week's when none ran then) is regular and
+       not listed.
+    3. Holiday-type (figure-affecting, footnoted in the day-type split):
+       ``other_day_type`` (a weekday running the same Monday-Sunday week's
+       Saturday or Sunday set), ``no_service`` (nothing scheduled, feed
+       covers it), or ``reduced`` (scheduled trips below
+       ``1 - SERVICE_TRIP_RATIO_TOLERANCE`` = 90% of the reference in
+       `_ServiceCalendar.comparison_trips`: the median of the other
+       weekdays of the same week, or for a weekend day the same weekday in
+       nearby weeks). Masking case: when the same-week median is itself
+       below 90% of the weekday median of both the previous and the next
+       week (4-5 weekdays of one week reduced), the reference is the mean of
+       those two weeks' weekday medians instead, so a fully reduced week is
+       still flagged; ``comparison_basis`` records which was used.
+    4. Everything else is ``timetable_differs`` ("timetable differs from the
+       usual one"): listed once, never alters a figure.
 
     Returns ``[{date, day_type, kind, holiday_type, detail, runs_as,
     active_services, usual_services, scheduled_trips, comparison_trips,
-    trip_ratio}]``; ``trip_ratio`` is scheduled / comparison trips.
+    comparison_basis, trip_ratio}]``; ``trip_ratio`` is scheduled /
+    comparison trips.
     """
     reason_by_date = reason_by_date or {}
     cal = _ServiceCalendar(db)
@@ -802,6 +822,7 @@ def service_pattern_dates(
             "usual_services": [],
             "scheduled_trips": trips,
             "comparison_trips": None,
+            "comparison_basis": None,
             "trip_ratio": None,
         }
         reason = reason_by_date.get(iso, REASON_COVERS)
@@ -815,15 +836,12 @@ def service_pattern_dates(
             out.append(entry)
             continue
 
-        comparison = cal.comparison_trips(d, snapshot_id)
+        comparison, basis = cal.comparison_trips(d, snapshot_id)
         ratio = (trips / comparison) if comparison else None
         entry["comparison_trips"] = comparison
+        entry["comparison_basis"] = basis
         entry["trip_ratio"] = ratio
 
-        # A date running the unique usual set for its weekday is regular. When
-        # the window is tied (a schedule change inside it), a date running one
-        # of the tied sets is regular if it matches the previous week's same
-        # weekday (or, with no service then, the next week's).
         status, top = cal.usual(d, snapshot_id)
         entry["usual_services"] = [sorted(t) for t in top]
         if status == "unique" and active == top[0]:
@@ -835,7 +853,6 @@ def service_pattern_dates(
             if active == reference:
                 continue
 
-        # 2. Holiday-type, judged against the same week / nearby same weekdays.
         if day_type == "weekday" and active:
             for weekend in ("saturday", "sunday"):
                 if active == cal.weekend_set(d, snapshot_id, weekend):
@@ -849,24 +866,10 @@ def service_pattern_dates(
             entry["kind"] = "reduced"
         if entry["kind"] is not None:
             entry["holiday_type"] = True
-            out.append(entry)
-            continue
-
-        # 3. Otherwise classify the difference from the usual set.
-        if status == "none":
-            # No earlier or later pattern to compare with: nothing to call a change.
-            entry["kind"] = "undetermined"
-            entry["detail"] = "no neighbouring same-weekday date with scheduled service"
-        elif cal.recurs(d, snapshot_id, active) or (status == "tie" and active in top):
-            entry["kind"] = "service_change"
-            entry["detail"] = "recurring pattern; a schedule change within the feed"
-        elif status == "tie":
-            entry["kind"] = "undetermined"
-            entry["detail"] = "neighbouring dates are split between patterns"
-        elif ratio is not None and ratio > 1 + SERVICE_TRIP_RATIO_TOLERANCE:
-            entry["kind"] = "increased"
         else:
-            entry["kind"] = "substitution"
+            entry["kind"] = "timetable_differs"
+            if status == "none":
+                entry["detail"] = "no neighbouring same-weekday date with scheduled service"
         out.append(entry)
     return out
 
@@ -1115,6 +1118,62 @@ def load_annotations(path: Path | None = None) -> dict:
     return out
 
 
+_DOMINANCE_FIELDS = {
+    "ewt": ("ewt_seconds", "ewt_median_day"),
+    "otp": ("otp_all_pct", "otp_median_day"),
+}
+
+
+def route_modes(db: Session, route_ids: list[str]) -> dict[str, str | None]:
+    """``{route_id: "bus" | "non_bus" | None}`` from GTFS ``route_type`` in any retained snapshot.
+
+    Uses the same mode field as `src.ewt.bus_route_ids` (``route_type`` 3 is
+    bus). A route that is a bus in any snapshot is ``bus``; one found only
+    with other route types (rail, streetcar, cable car) is ``non_bus``; one
+    found in no snapshot is None (mode unknown).
+    """
+    types: dict[str, set[str | None]] = defaultdict(set)
+    if route_ids:
+        for rid, rtype in (
+            db.query(Route.route_id, Route.route_type).filter(Route.route_id.in_(route_ids)).all()
+        ):
+            types[rid].add(rtype)
+    return {
+        rid: ("bus" if BUS_ROUTE_TYPE in types[rid] else "non_bus") if types.get(rid) else None
+        for rid in route_ids
+    }
+
+
+def dominating_date(
+    route_id: str, metrics: list[str], bundles_by_date: dict[str, dict[str, dict]]
+) -> str | None:
+    """The one date whose removal alone ends a route's domination, else None.
+
+    Re-pools the route without each of its dates in turn
+    (`pool_route_metrics`) and applies the unchanged `is_dominated` test to
+    each of ``metrics`` (``"ewt"`` / ``"otp"``). Returns the date only when
+    exactly one date clears every listed metric; with none (several days
+    share the blame) or more than one (ambiguous) it returns None. It does
+    not redefine "dominated": the guard is the one used for the variant.
+    """
+    isos = [iso for iso, day in sorted(bundles_by_date.items()) if route_id in day]
+    clearing = []
+    for drop in isos:
+        rest = {iso: {route_id: bundles_by_date[iso][route_id]} for iso in isos if iso != drop}
+        pooled = pool_route_metrics(rest).get(route_id) if rest else None
+        if pooled is None:
+            continue
+        if all(
+            pooled.get(_DOMINANCE_FIELDS[m][0]) is not None
+            and not is_dominated(
+                m, pooled[_DOMINANCE_FIELDS[m][0]], pooled[_DOMINANCE_FIELDS[m][1]]
+            )
+            for m in metrics
+        ):
+            clearing.append(drop)
+    return clearing[0] if len(clearing) == 1 else None
+
+
 def _mean_excluding(summary_values: dict[str, float], drop: set[str]) -> float | None:
     """Mean of ``summary_values`` with the ``drop`` dates left out (None if nothing left)."""
     return _mean_skip_null([v for d, v in summary_values.items() if d not in drop])
@@ -1259,6 +1318,13 @@ def ewt_methods_comparable(a: dict | None, b: dict | None) -> bool:
     return sa == sb and sa in ("capped", "old")
 
 
+# Agencies whose EWT scope depends on a designated medium-frequency tier read
+# from `config/frequent_routes.yaml`. For these, an empty tier means the file
+# could not be loaded (the loader falls back to empty tiers when it is missing
+# or unparseable), not "no designation".
+AGENCIES_WITH_GATE_TIERS = frozenset({"wmata"})
+
+
 def ewt_gate_scope(agency: str) -> dict:
     """The EWT cell-hour gate each of an agency's routes gets, as the current code resolves it.
 
@@ -1269,12 +1335,32 @@ def ewt_gate_scope(agency: str) -> dict:
     no designation has ``tiers == {}`` (one gate on every route). System
     EWT and SWT pool only cell-hours that pass the gate, so two agencies
     whose scopes differ pool different scheduled service.
+
+    The scope is read from the config as it is now, which may differ from
+    the config in force when the stored aggregates were computed. The
+    loader returns empty tiers when the yaml is missing or unparseable; for
+    an agency in ``AGENCIES_WITH_GATE_TIERS`` an empty medium tier is
+    therefore not trusted, and the result gets ``"tiers_unavailable": True``
+    (the key is absent otherwise) so the comparison reports the scope as
+    undetermined instead of equal (issue #271).
     """
     medium = load_medium_freq_route_ids(agency)
     tiers = {}
     if medium:
         tiers["medium_freq"] = {"gate_sec": MEDIUM_FREQ_GATE_SEC, "n_routes": len(medium)}
-    return {"default_gate_sec": DEFAULT_GATE_SEC, "tiers": tiers}
+    scope = {"default_gate_sec": DEFAULT_GATE_SEC, "tiers": tiers}
+    if not medium and agency in AGENCIES_WITH_GATE_TIERS:
+        scope["tiers_unavailable"] = True
+    return scope
+
+
+def ewt_scope_undetermined(a: dict | None, b: dict | None) -> bool:
+    """True when either agency's gate tiers could not be loaded (``tiers_unavailable``).
+
+    A missing scope block (older JSON) is handled by `ewt_scopes_equal`, not
+    here: only an explicit ``tiers_unavailable`` flag counts.
+    """
+    return any(x is not None and x.get("tiers_unavailable") for x in (a, b))
 
 
 def ewt_scopes_equal(a: dict | None, b: dict | None) -> bool:
@@ -1295,9 +1381,11 @@ def _ewt_like_for_like(subject: dict, peer: dict) -> dict:
     """Whether the subject-vs-peer EWT difference is like-for-like, with the context numbers.
 
     ``like_for_like`` is False when the two periods were not computed
-    under one EWT method (`ewt_methods_comparable`) or their frequent-
-    service scope differs (`ewt_scopes_equal`); ``not_like_for_like_reasons``
-    names which.
+    under one EWT method (`ewt_methods_comparable`), their frequent-
+    service scope differs (`ewt_scopes_equal`), or an agency's scope could
+    not be determined (`ewt_scope_undetermined`: the config tiers failed to
+    load, reason ``frequent_service_scope_undetermined``);
+    ``not_like_for_like_reasons`` names which.
     It is separate from ``direction_robust``, which answers only whether
     the sign survives the sensitivity variants. The scheduled wait time
     (SWT) means and EWT as a share of SWT are recorded as context for why
@@ -1307,7 +1395,9 @@ def _ewt_like_for_like(subject: dict, peer: dict) -> dict:
     reasons = []
     if not ewt_methods_comparable(subject.get("ewt_method"), peer.get("ewt_method")):
         reasons.append("ewt_method_differs")
-    if not ewt_scopes_equal(subject.get("ewt_scope"), peer.get("ewt_scope")):
+    if ewt_scope_undetermined(subject.get("ewt_scope"), peer.get("ewt_scope")):
+        reasons.append("frequent_service_scope_undetermined")
+    elif not ewt_scopes_equal(subject.get("ewt_scope"), peer.get("ewt_scope")):
         reasons.append("frequent_service_scope_differs")
 
     def _means(section: dict) -> tuple[float | None, float | None]:
@@ -1457,8 +1547,11 @@ def build_agency_section(
     route_metrics = pool_route_metrics(bundles)
     dominated = dominated_routes(route_metrics)
     under_investigation = [e["route_id"] for e in dominated]
+    modes = route_modes(db, under_investigation)
     for e in dominated:
         e["issue"] = route_issues.get(e["route_id"])
+        e["mode"] = modes[e["route_id"]]
+        e["dominated_by_date"] = dominating_date(e["route_id"], e["metrics"], bundles)
     routes_block = None
     if deep:
         frequent_ids = load_frequent_route_ids(agency)
@@ -1690,6 +1783,7 @@ def build_scorecard(
                 "trip_ratio_tolerance": SERVICE_TRIP_RATIO_TOLERANCE,
                 "day_type_rule": "calendar weekday; holiday-type dates footnoted",
             },
+            "notes_revision": NOTES_REVISION,
             "ewt_gate_sec": {"high_freq": HIGH_FREQ_GATE_SEC, "medium_freq": MEDIUM_FREQ_GATE_SEC},
             # Issue #269: observed and scheduled headways longer than this are
             # dropped from EWT/SWT by the current code. Stored rows computed
@@ -1747,6 +1841,17 @@ def _md_table(header: list[str], body: list[list[str]]) -> list[str]:
 
 OLD_METHOD_MARK = "\u2020"  # dagger: an EWT value computed before the long-gap rule
 MIXED_METHOD_NOTE = "mixed method, see Summary"
+NOT_LIKE_FOR_LIKE_NOTE = "not like-for-like with {subject}, see Summary"
+
+# Revision of the report wording (issue #271). Written into ``method`` by
+# `build_scorecard`; JSON without it (every report generated before #271) is
+# rendered with the original wording so it re-renders byte-identically.
+NOTES_REVISION = 2
+
+
+def _revised(method: dict | None) -> bool:
+    """True when a scorecard's ``method`` block carries the issue #271 wording revision."""
+    return ((method or {}).get("notes_revision") or 1) >= 2
 
 
 def _mixed_ewt_old_dates(section: dict) -> set[str] | None:
@@ -1763,12 +1868,48 @@ def _mixed_ewt_old_dates(section: dict) -> set[str] | None:
     return set(cov["old_method_dates"])
 
 
-def _ewt_label(metric: str, old_dates: set[str] | None) -> str:
-    """Metric label, with the mixed-method note appended to EWT when ``old_dates`` is set."""
+def _ewt_label(metric: str, old_dates: set[str] | None, lfl: str | None = None) -> str:
+    """Metric label; EWT gains the mixed-method note and/or the like-for-like note.
+
+    ``old_dates`` set means the period mixes EWT methods. ``lfl`` is the
+    subject agency's name when this (peer) section's EWT is not like-for-like
+    with the subject's (see `_peer_lfl_subjects`); both notes sit in one
+    parenthesis. Other metrics, and ``None`` for both, return the plain label.
+    """
     label = METRIC_LABELS[metric]
-    if metric == "ewt" and old_dates is not None:
-        return f"{label} ({MIXED_METHOD_NOTE})"
-    return label
+    if metric != "ewt":
+        return label
+    notes = []
+    if old_dates is not None:
+        notes.append(MIXED_METHOD_NOTE)
+    if lfl is not None:
+        notes.append(NOT_LIKE_FOR_LIKE_NOTE.format(subject=lfl))
+    return f"{label} ({'; '.join(notes)})" if notes else label
+
+
+def _peer_lfl_subjects(scorecard: dict, subject: dict) -> dict[str, str]:
+    """``{peer_key: subject display name}`` for peers whose EWT is not like-for-like (issue #271).
+
+    Driven only by ``comparison[peer]["ewt"]["like_for_like"] is False``;
+    True, or the key absent (older JSON), yields no entry so the peer section
+    renders without the marker.
+    """
+    return {
+        peer: subject["display_name"]
+        for peer, by_metric in (scorecard.get("comparison") or {}).items()
+        if (by_metric.get("ewt") or {}).get("like_for_like") is False
+    }
+
+
+def _lfl_footnote(lfl: str | None) -> list[str]:
+    """Footnote under an EWT table pointing at the Summary caution ([] when ``lfl`` is None)."""
+    if lfl is None:
+        return []
+    return [
+        "",
+        f"Note: excess wait time here is not like-for-like with {lfl}; see the cross-agency "
+        "caution in the Summary before comparing it with that agency's figure.",
+    ]
 
 
 def _ewt_date_mark(metric: str, iso: str, old_dates: set[str] | None) -> str:
@@ -1778,12 +1919,13 @@ def _ewt_date_mark(metric: str, iso: str, old_dates: set[str] | None) -> str:
     return ""
 
 
-def _mixed_ewt_headline_note(section: dict) -> list[str]:
+def _mixed_ewt_headline_note(section: dict, rev: bool = False) -> list[str]:
     """Note under an agency's KPI table when its EWT period mixes methods ([] otherwise).
 
     States the per-method date counts and, when the JSON carries
     ``means_by_method``, the mean of each method's days -- explicitly not
-    as headline figures.
+    as headline figures. ``rev`` drops the redundant "(mixed method, see
+    Summary)" parenthetical (issue #271).
     """
     old_dates = _mixed_ewt_old_dates(section)
     if old_dates is None:
@@ -1800,7 +1942,9 @@ def _mixed_ewt_headline_note(section: dict) -> list[str]:
 
     return [
         "",
-        f"Note: excess wait time mixes methods ({MIXED_METHOD_NOTE}). Of its "
+        "Note: excess wait time mixes methods"
+        + ("" if rev else f" ({MIXED_METHOD_NOTE})")
+        + ". Of its "
         f"{cov['n_dates']} dates, "
         + _part(len(cov["old_method_dates"]), "old", f"predate the {minutes}-minute long-gap rule")
         + " and "
@@ -1811,8 +1955,11 @@ def _mixed_ewt_headline_note(section: dict) -> list[str]:
     ]
 
 
-def _render_headline(section: dict) -> list[str]:
+def _render_headline(section: dict, rev: bool = False, lfl: str | None = None) -> list[str]:
     """System KPI table for one agency: period mean, median, range, days used.
+
+    ``rev`` selects the issue #271 wording; ``lfl`` (the subject's name)
+    marks the EWT row not like-for-like and adds a footnote.
 
     When the agency's EWT period mixes methods, the EWT row carries the
     mixed-method note, old-method range endpoints are marked, and a note
@@ -1832,21 +1979,34 @@ def _render_headline(section: dict) -> list[str]:
         )
         body.append(
             [
-                _ewt_label(metric, old_dates),
+                _ewt_label(metric, old_dates, lfl),
                 f"**{fmt_metric(metric, s['mean'])}**",
                 fmt_metric(metric, s["median"]),
                 rng,
                 f"{s['n_days_included']}/{s['n_days']}",
             ]
         )
-    return _md_table(
-        ["Metric", "Period figure (mean of days)", "Median day", "Lowest to highest day", "Days"],
-        body,
-    ) + _mixed_ewt_headline_note(section)
+    return (
+        _md_table(
+            [
+                "Metric",
+                "Period figure (mean of days)",
+                "Median day",
+                "Lowest to highest day",
+                "Days",
+            ],
+            body,
+        )
+        + _mixed_ewt_headline_note(section, rev)
+        + _lfl_footnote(lfl)
+    )
 
 
-def _render_day_types(section: dict) -> list[str]:
+def _render_day_types(section: dict, lfl: str | None = None) -> list[str]:
     """Weekday / Saturday / Sunday table of mean daily values.
+
+    ``lfl`` (the subject's name) marks the EWT row not like-for-like and adds
+    a footnote.
 
     A mixed-method EWT period labels the EWT row and the EWT figure in the
     holiday-type note with the mixed-method note (see `_mixed_ewt_old_dates`).
@@ -1854,12 +2014,12 @@ def _render_day_types(section: dict) -> list[str]:
     old_dates = _mixed_ewt_old_dates(section)
     body = []
     for metric in SYSTEM_METRICS:
-        row = [_ewt_label(metric, old_dates)]
+        row = [_ewt_label(metric, old_dates, lfl)]
         for day_type in DAY_TYPES:
             cell = section["day_types"][day_type][metric]
             row.append(f"{fmt_metric(metric, cell['mean'])} (n={cell['n_days_included']})")
         body.append(row)
-    lines = _md_table(["Metric", "Weekday", "Saturday", "Sunday"], body)
+    lines = _md_table(["Metric", "Weekday", "Saturday", "Sunday"], body) + _lfl_footnote(lfl)
     patterns = {p["date"]: p for p in section.get("service_pattern_dates", [])}
     for day_type in DAY_TYPES:
         block = section["day_types"][day_type]
@@ -1885,10 +2045,18 @@ def _render_day_types(section: dict) -> list[str]:
 
 
 def _describe_pattern(p: dict) -> str:
-    """Plain description of one service-pattern date's classification."""
+    """Plain description of one service-pattern date's classification.
+
+    Kinds written by older reports (``undetermined``, ``service_change``,
+    ``increased``, ``substitution``) still render, so committed JSON
+    re-renders unchanged.
+    """
     kind = p["kind"]
     if kind == "feed_not_covering":
         return "schedule pattern unknown: the feed in use did not cover this date"
+    if kind == "timetable_differs":
+        suffix = f" ({p['detail']})" if p.get("detail") else ""
+        return f"timetable differs from the usual one{suffix}"
     if kind == "undetermined":
         return f"schedule pattern undetermined ({p['detail']})"
     if kind == "service_change":
@@ -1898,11 +2066,15 @@ def _describe_pattern(p: dict) -> str:
     if kind == "no_service":
         return "no scheduled service"
     ratio = p.get("trip_ratio")
-    share = (
-        f"{ratio * 100:.0f}% of the scheduled trips on comparable dates"
-        if ratio is not None
-        else "no comparable dates"
-    )
+    if ratio is None:
+        share = "no comparable dates"
+    elif p.get("comparison_basis") == "neighbouring_weeks":
+        share = (
+            f"{ratio * 100:.0f}% of the scheduled trips on weekdays of the neighbouring weeks "
+            "(the rest of its own week was reduced too)"
+        )
+    else:
+        share = f"{ratio * 100:.0f}% of the scheduled trips on comparable dates"
     if kind == "reduced":
         return f"reduced service, {share}"
     if kind == "increased":
@@ -1914,7 +2086,8 @@ def group_pattern_runs(patterns: list[dict]) -> list[dict]:
     """Collapse consecutive same-description pattern dates into runs for display.
 
     Dates join a run when they share kind, description and (except for
-    schedule changes, which may use per-weekday service ids) active services,
+    schedule changes and differing timetables, which may use per-weekday
+    service ids) active services,
     and fall within 3 days of the previous date (so a weekday run spans the
     weekend). Returns ``[{start, end, n_dates, day_types, description}]``.
     """
@@ -1923,7 +2096,11 @@ def group_pattern_runs(patterns: list[dict]) -> list[dict]:
         desc = _describe_pattern(p)
         # A schedule change may use different service ids per weekday (WMATA),
         # so its run is keyed on the description alone.
-        services = () if p["kind"] == "service_change" else tuple(p["active_services"])
+        services = (
+            ()
+            if p["kind"] in ("service_change", "timetable_differs")
+            else tuple(p["active_services"])
+        )
         key = (p["kind"], services, desc)
         d = date_type.fromisoformat(p["date"])
         if (
@@ -2066,12 +2243,18 @@ def _render_dominated(group: dict, metric: str) -> list[str]:
     ]
 
 
-def _render_crosscheck(section: dict) -> list[str]:
-    """Pooled-vs-mean sensitivity table and overlay reproduction line."""
+def _render_crosscheck(section: dict, rev: bool = False, lfl: str | None = None) -> list[str]:
+    """Pooled-vs-mean sensitivity table and overlay reproduction line.
+
+    With ``rev`` (issue #271) the EWT row carries the mixed-method note of
+    its agency's period; ``lfl`` (the subject's name) marks it not
+    like-for-like and adds a footnote.
+    """
     cc = section["pooled_crosscheck"]
+    old_dates = _mixed_ewt_old_dates(section) if rev else None
     body = [
         [
-            METRIC_LABELS[m],
+            _ewt_label(m, old_dates, lfl),
             fmt_metric(m, section["metrics"][m]["mean"]),
             fmt_metric(m, cc["pooled"][m]),
         ]
@@ -2079,6 +2262,7 @@ def _render_crosscheck(section: dict) -> list[str]:
     ]
     cons = cc["consistency"]
     lines = _md_table(["Metric", "Mean of days (headline)", "Pooled over period"], body)
+    lines += _lfl_footnote(lfl)
     lines += [
         "",
         f"Overlay reproduces the stored daily system values on {cons['dates_matching']} of "
@@ -2117,14 +2301,24 @@ def _data_quality_rule_sentence(section: dict) -> str:
     )
 
 
-def _render_data_quality(section: dict) -> list[str]:
+def _render_data_quality(section: dict, rev: bool = False) -> list[str]:
     """Exclusions, flagged days, schedule exceptions and the per-date table.
 
     When the agency's EWT period mixes methods, the EWT unusual-day line
     carries the mixed-method note and calls out old-method dates, and each
-    old-method EWT cell in the daily table is marked, with a footnote.
+    old-method EWT cell in the daily table is marked, with a footnote. With
+    ``rev`` (issue #271) the footnote says "long-gap rule" and an excluded
+    date shows its stored coverage beside the reason.
     """
     old_dates = _mixed_ewt_old_dates(section)
+    coverage = {r["date"]: r.get("coverage_pct") for r in section["daily"]}
+
+    def _excluded_text(e: dict) -> str:
+        """``date (reason)``, with ``; coverage X%`` when stored and ``rev``."""
+        cov = coverage.get(e["date"])
+        extra = f"; coverage {_fmt_pct(cov, 1)}" if rev and cov is not None else ""
+        return f"{e['date']} ({e['reason']}{extra})"
+
     lines = [
         f"Dates in period: {section['n_days']}; stamped complete: {section['n_days_complete']} "
         f"(coverage {_fmt_pct(section['n_days_complete'] / section['n_days'])}). "
@@ -2138,7 +2332,7 @@ def _render_data_quality(section: dict) -> list[str]:
             any_excluded = True
             lines.append(
                 f"- Excluded from {METRIC_LABELS[metric]}: "
-                + ", ".join(f"{e['date']} ({e['reason']})" for e in excluded)
+                + ", ".join(_excluded_text(e) for e in excluded)
             )
     if not any_excluded:
         lines.append("- No date was excluded from any metric.")
@@ -2221,7 +2415,8 @@ def _render_data_quality(section: dict) -> list[str]:
         lines += [
             "",
             f"{OLD_METHOD_MARK} Excess wait time computed before the "
-            f"{MAX_OBSERVED_HEADWAY_SEC // 60}-minute long-headway rule and not recomputed: not "
+            f"{MAX_OBSERVED_HEADWAY_SEC // 60}-minute "
+            f"{'long-gap' if rev else 'long-headway'} rule and not recomputed: not "
             "comparable with unmarked days, so a change between marked and unmarked days is "
             "partly a method change, not a service change.",
         ]
@@ -2229,8 +2424,13 @@ def _render_data_quality(section: dict) -> list[str]:
     return lines
 
 
-def _render_feed_versions(section: dict) -> list[str]:
-    """One bullet per GTFS snapshot in force during the period."""
+def _render_feed_versions(section: dict, rev: bool = False) -> list[str]:
+    """One bullet per GTFS snapshot in force during the period.
+
+    A date whose aggregates predate the snapshot's load is counted; with
+    ``rev`` (issue #271) the sentence presents the usual cause as an
+    inference the report does not check, instead of stating it as fact.
+    """
     lines = []
     for fv in section["gtfs_feed_versions"]:
         dates = fv["dates"]
@@ -2240,8 +2440,15 @@ def _render_feed_versions(section: dict) -> list[str]:
             f"(snapshot {fv['snapshot_id']}, loaded {fv['loaded_at_utc']} UTC) for {span}; "
             f"resolution: {', '.join(fv['reasons'])}"
             + (
-                f". {len(fv['dates_computed_before_load'])} of these dates were computed before "
-                "this snapshot was loaded, against an earlier load no longer retained"
+                (
+                    f". {len(fv['dates_computed_before_load'])} of these dates were computed "
+                    "before this snapshot was loaded, presumably against a content-identical "
+                    "load removed by the snapshot de-dup (the report does not check this)"
+                    if rev
+                    else f". {len(fv['dates_computed_before_load'])} of these dates were "
+                    "computed before this snapshot was loaded, against an earlier load no "
+                    "longer retained"
+                )
                 if fv.get("dates_computed_before_load")
                 else ""
             )
@@ -2310,10 +2517,20 @@ def _scope_differs_lines(scorecard: dict, subject: dict) -> list[str]:
     lines = []
     for peer, by_metric in (scorecard.get("comparison") or {}).items():
         comp = by_metric.get("ewt") or {}
-        if "frequent_service_scope_differs" not in comp.get("not_like_for_like_reasons", []):
-            continue
+        reasons = comp.get("not_like_for_like_reasons", [])
         peer_section = scorecard["agencies"][peer]
         s_name, p_name = subject["display_name"], peer_section["display_name"]
+        if "frequent_service_scope_undetermined" in reasons:
+            lines.append(
+                f"- {METRIC_LABELS['ewt']}: the frequent-service scope of {s_name} or {p_name} "
+                "could not be determined (its designated-route config could not be loaded when "
+                "this report was generated), so it cannot be established that the two figures "
+                "pool the same scheduled service. The difference in excess wait time is "
+                "therefore not shown to be like-for-like and is not a finding."
+            )
+            continue
+        if "frequent_service_scope_differs" not in reasons:
+            continue
         gates = [_gate_scope_text(subject), _gate_scope_text(peer_section)]
         if None in gates:
             scope_text = (
@@ -2339,6 +2556,45 @@ def _scope_differs_lines(scorecard: dict, subject: dict) -> list[str]:
             "cross-agency measure."
         )
     return lines
+
+
+_BUS_ONLY_METRICS = frozenset({"ewt", "bunching"})
+
+
+def _dominated_detail(dominated: list[dict], metric: str) -> str:
+    """Extra words on the dropped routes of a "without routes" variant ("" for older JSON).
+
+    Needs the ``mode`` / ``dominated_by_date`` fields on every entry (see
+    `build_agency_section`); without them returns "". Names the non-bus
+    (rail or streetcar) lines: the EWT and bunching figures are bus-only, so
+    those lines cannot affect them, while the OTP and service-delivered
+    variants do drop them. Also names a date that alone accounts for the
+    domination of two or more of the dropped routes.
+    """
+    if not dominated or any("mode" not in e for e in dominated):
+        return ""
+    parts = []
+    rail = [e["route_id"] for e in dominated if e["mode"] == "non_bus"]
+    if rail:
+        names = ", ".join(rail)
+        parts.append(
+            f"{len(rail)} of them are rail or streetcar lines ({names}), which cannot affect "
+            "this bus-only figure"
+            if metric in _BUS_ONLY_METRICS
+            else f"{len(rail)} of them are rail or streetcar lines ({names}), which this "
+            "variant removes along with the bus routes"
+        )
+    by_date: dict[str, list[str]] = defaultdict(list)
+    for e in dominated:
+        if e.get("dominated_by_date"):
+            by_date[e["dominated_by_date"]].append(e["route_id"])
+    for iso, ids in sorted(by_date.items()):
+        if len(ids) >= 2:
+            parts.append(
+                f"{len(ids)} of them ({', '.join(ids)}) are dominated by the single date {iso} "
+                "alone"
+            )
+    return "; " + "; ".join(parts) if parts else ""
 
 
 def _render_summary(scorecard: dict, subject: dict, peers: list[dict]) -> list[str]:
@@ -2384,16 +2640,25 @@ def _render_summary(scorecard: dict, subject: dict, peers: list[dict]) -> list[s
                             for e in dominated
                         )
                     else:
-                        which = f"{len(dominated)} routes; route detail not shown for peers"
+                        which = (
+                            f"{len(dominated)} routes; route detail not shown for peers"
+                            + _dominated_detail(dominated, metric)
+                        )
                     parts.append(
                         f"without routes whose figures are dominated by a few days ({which}) "
                         f"it is {fmt_metric(metric, rob['mean_excluding_routes'])}"
                     )
-                mixed_note = (
-                    " Both variants mix methods too (see the method coverage note below)."
-                    if metric == "ewt" and _mixed_ewt_old_dates(s) is not None
-                    else ""
-                )
+                if metric == "ewt" and _mixed_ewt_old_dates(s) is not None:
+                    if _revised(scorecard["method"]) and len(parts) == 1:
+                        mixed_note = (
+                            " This variant mixes methods too (see the method coverage note below)."
+                        )
+                    else:
+                        mixed_note = (
+                            " Both variants mix methods too (see the method coverage note below)."
+                        )
+                else:
+                    mixed_note = ""
                 notes.append(
                     f"{s['display_name']} {METRIC_LABELS[metric].lower()}: "
                     + "; ".join(parts)
@@ -2583,6 +2848,43 @@ def _completeness_method_text(sections: list[dict]) -> str:
     )
 
 
+_SERVICE_PATTERN_TEXT_OLD = (
+    " Remaining differences are a schedule change within the feed when the new service set "
+    "persists (elsewhere in the week for the same day type, or on the same weekday a week "
+    "before or after), "
+    "added service, or a timetable substitution not seen on nearby dates; and "
+    "undetermined when no usual set can be established (no nearby date with service, or "
+    "nearby dates split between patterns the date does not match). Unknown, undetermined, "
+    "schedule-change and substitution dates are listed but do not alter the split."
+)
+
+_SERVICE_PATTERN_TEXT_REV = (
+    " Where most of a week's weekdays are reduced, so that the median of the other weekdays "
+    "of the week is itself below {share}% of both the previous and the next week's weekday "
+    "median, the mean of those two weeks' weekday medians is the comparison instead; a "
+    "one-sided drop (a timetable change) does not trigger this. Any other date that does not "
+    "run the usual service set is listed once as a timetable that differs from the usual "
+    "one (a schedule change, an added or substituted timetable). Such dates and dates whose "
+    "pattern is unknown are listed but do not alter the split."
+)
+
+
+_LIKE_FOR_LIKE_TEXT = (
+    " Separately, the excess-wait-time comparison carries a like-for-like test, recorded as "
+    "`like_for_like` in the JSON (`comparison.<peer>.ewt`) beside `direction_robust`: it is "
+    "false when the two agencies' periods were not computed under one EWT method, when they "
+    "pool different frequent service (one agency applies a designated route tier, with its "
+    "own cell-hour gate, that the other does not), or when that scope could not be "
+    "determined. `direction_robust` answers only whether the sign of the difference survives "
+    "the variants above, so it can be true while `like_for_like` is false: the direction is "
+    "stable, but the figures measure different service and the gap is not a finding. The "
+    "frequent-service scope is read from the current `config/frequent_routes.yaml` when the "
+    "report is generated, which may differ from the config in force when the stored "
+    "aggregates were computed; if that file cannot be loaded, the scope is reported as "
+    "undetermined rather than as equal."
+)
+
+
 def render_markdown(scorecard: dict) -> str:
     """Render the scorecard dict as a Markdown report.
 
@@ -2592,6 +2894,8 @@ def render_markdown(scorecard: dict) -> str:
     subject = scorecard["agencies"][scorecard["subject"]]
     peers = [scorecard["agencies"][p] for p in scorecard["peers"]]
     m = scorecard["method"]
+    rev = _revised(m)
+    lfl_subjects = _peer_lfl_subjects(scorecard, subject)
     floors = m["route_floors"]
     early_min = m["otp_window_sec"]["early"] // 60
     late_min = m["otp_window_sec"]["late"] // 60
@@ -2626,7 +2930,7 @@ def render_markdown(scorecard: dict) -> str:
         "",
         "### System KPIs",
         "",
-        *_render_headline(subject),
+        *_render_headline(subject, rev),
         "",
         "### By day type (mean of daily values)",
         "",
@@ -2640,11 +2944,11 @@ def render_markdown(scorecard: dict) -> str:
         lines += [
             f"## {peer['display_name']} (comparison, headline only)",
             "",
-            *_render_headline(peer),
+            *_render_headline(peer, rev, lfl_subjects.get(peer["agency"])),
             "",
             "### By day type (mean of daily values)",
             "",
-            *_render_day_types(peer),
+            *_render_day_types(peer, lfl_subjects.get(peer["agency"])),
             "",
         ]
     if scorecard["caveats"]:
@@ -2723,14 +3027,14 @@ def render_markdown(scorecard: dict) -> str:
         f"{m['service_pattern']['trip_ratio_tolerance'] * 100:.0f}% fewer scheduled trips "
         "than comparable dates (the other weekdays of its week; for weekend days, the same "
         "weekday in nearby weeks). Holiday-type dates stay in their calendar day type and "
-        "are footnoted under the day-type table, with the means recomputed without them. "
-        "Remaining differences are a schedule change within the feed when the new service set "
-        "persists (elsewhere in the week for the same day type, or on the same weekday a week "
-        "before or after), "
-        "added service, or a timetable substitution not seen on nearby dates; and "
-        "undetermined when no usual set can be established (no nearby date with service, or "
-        "nearby dates split between patterns the date does not match). Unknown, undetermined, "
-        "schedule-change and substitution dates are listed but do not alter the split.",
+        "are footnoted under the day-type table, with the means recomputed without them."
+        + (
+            _SERVICE_PATTERN_TEXT_REV.format(
+                share=f"{(1 - m['service_pattern']['trip_ratio_tolerance']) * 100:.0f}"
+            )
+            if rev
+            else _SERVICE_PATTERN_TEXT_OLD
+        ),
         "",
         "**Robustness notes.** For each headline figure the report also computes the mean "
         "without that metric's unusual days, and the mean of daily system values re-derived "
@@ -2741,7 +3045,8 @@ def render_markdown(scorecard: dict) -> str:
         "difference whose direction is not the same for the mean, the median day and those "
         "variants is called out as not a finding. Known data issues are referenced by issue "
         "number from hand-entered annotations (`config/scorecard_annotations.yaml`), labelled "
-        "as such; an annotation is not checked against the data and never changes a figure.",
+        "as such; an annotation is not checked against the data and never changes a figure."
+        + (_LIKE_FOR_LIKE_TEXT if rev else ""),
         "",
         "**Sources.** Only the kept-forever daily aggregate tables are read: "
         "`system_metrics_daily` (one row per service date) and `route_metrics_daily_overlay` "
@@ -2753,12 +3058,18 @@ def render_markdown(scorecard: dict) -> str:
         "resolves today among the retained snapshots (the newest whose calendar schedules "
         "service that date). Duplicate loads of the same feed are de-duplicated, keeping the "
         "newest, after checking that no date's resolved schedule changes; so where a date's "
-        "aggregates predate the retained snapshot's load, the load actually used is gone and "
-        "the retained one is reported, with a count of such dates:",
+        + (
+            "aggregates predate the retained snapshot's load, the load actually used was "
+            "presumably a content-identical one removed by that de-dup (this report does not "
+            "check it); the retained snapshot is reported, with a count of such dates:"
+            if rev
+            else "aggregates predate the retained snapshot's load, the load actually used is "
+            "gone and the retained one is reported, with a count of such dates:"
+        ),
         "",
     ]
     for s in [subject, *peers]:
-        lines += _render_feed_versions(s)
+        lines += _render_feed_versions(s, rev)
     lines += [""]
     for s in [subject, *peers]:
         ca = s["aggregates_computed_at_utc"]
@@ -2768,8 +3079,13 @@ def render_markdown(scorecard: dict) -> str:
         )
     lines += ["", "### Sensitivity: mean of days vs pooled over the period", ""]
     for s in [subject, *peers]:
-        lines += [f"**{s['display_name']}**", "", *_render_crosscheck(s), ""]
+        lines += [
+            f"**{s['display_name']}**",
+            "",
+            *_render_crosscheck(s, rev, lfl_subjects.get(s["agency"])),
+            "",
+        ]
     lines += ["## Data quality", ""]
     for s in [subject, *peers]:
-        lines += [f"### {s['display_name']}", "", *_render_data_quality(s), ""]
+        lines += [f"### {s['display_name']}", "", *_render_data_quality(s, rev), ""]
     return "\n".join(lines).rstrip() + "\n"
