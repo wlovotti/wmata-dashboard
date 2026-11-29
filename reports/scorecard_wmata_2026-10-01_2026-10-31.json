@@ -6,10 +6,10 @@
     "end": "2026-10-31",
     "n_days": 31
   },
-  "generated_at_utc": "2026-11-29T05:18:54",
+  "generated_at_utc": "2026-11-29T05:27:46",
   "generator": "scripts/generate_scorecard.py",
   "provenance": {
-    "git_commit": "d90ce42a36022c13764eb09b11b107c58c163253",
+    "git_commit": "0d8dc799e3cf7c34933124d3b16c8658ba82750d",
     "git_dirty_paths": [],
     "source_sha256": {
       "api/__init__.py": "e2580af7cfcec064492588a87e83020869db0d4d5c828664c812c58ed6ba0546",
@@ -35,14 +35,14 @@
       "src/otp_constants.py": "4e13e84cc670015df4fb09cd54930ea5a287e963924660e7f05e4e65e2291424",
       "src/otp_metrics.py": "62ea77456abc3cd959e1a23651d12cc1957e91dd65f62839c8226a3c72c2d075",
       "src/route_targets.py": "eb98f9ac64b30c635f23d74de7a8edae4ee0a0c7f937ee6b893c9deb337c48d9",
-      "src/scorecard.py": "743a2c171bd5e99e6794ab90855066cee383c234756e671c830b1e4ec0abc214",
+      "src/scorecard.py": "3b78fcdfbff5825d33f53e54d358e1b54bf50e58645f4d7f769288084161a1ba",
       "src/service_delivered.py": "8710a5a1e2be3c84746fa272a590e143f9b369e7ad2ecb7e04e2c7c25cd286f6",
       "src/service_profile.py": "c14eee937468259dc0b60516106cb1030bb6e9d22a94c594088f4b39dbfe1fe4",
       "src/shape_simplify.py": "22bd7d7bdbb447e7daa9c6c415c6e84c04dee4ed4cbfcbacdc18e4bccd84a887",
       "src/time_periods.py": "20be4ebc7ceef4f734d161411042541894126f1c34dc5f0087d3f2ab27f6cc31",
       "src/timezones.py": "92c0168fda1794d546c938386a9b78471ddf765a415daefb4d2613cd682ef610"
     },
-    "source_digest": "7fe8223ca5b39c76061d0f5a5eeeb156aedfe7e05efc420b05a017e2b1daec1a"
+    "source_digest": "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373"
   },
   "subject": "wmata",
   "peers": [
