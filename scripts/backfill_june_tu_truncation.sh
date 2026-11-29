@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# scripts/backfill_june_tu_truncation.sh — owner-run backfill for issue #249:
+# the June 2026 recovery-window service dates whose source='trip_update'
+# stop_events stop at ~01:07 UTC on D+1 (the replay glob predated PR #188 and
+# never read the D+1 UTC archive file) while source='proximity' runs to ~06:55.
+#
+# Per service date D (stops the whole run at the first failure):
+#   1. record BEFORE stats (trip_update row count + max observed_arrival_ts)
+#   2. ensure the D and D+1 raw trip-update files are in archive/raw_snapshots/
+#      (fetched from S3 with src/raw_archive.fetch_day_files — the same code the
+#      refresh uses: size+ETag verified, atomic rename, top-level keys only)
+#   3. replay_archive_to_state.py --date D --force   (ignore the replay manifest)
+#   4. the five state pipelines for D, pinned to the GTFS snapshot
+#   5. verify AFTER: tail reaches the threshold below and the row count did not drop
+#   6. delete the raw files THIS script downloaded (D's now, D+1's after the next
+#      date finished / after the last date); never touches pre-existing files
+#
+# Without --apply this is a DRY RUN: it reads (psql SELECT, S3 listing) and
+# prints what it would do; it writes nothing, not even a log file.
+# With --apply it REWRITES stop_events / runs / aggregates on the system of
+# record — take the backup docs/MIGRATIONS.md requires first.
+#
+# Usage:
+#   scripts/backfill_june_tu_truncation.sh --date 2026-06-14            # dry run, pilot
+#   nohup scripts/backfill_june_tu_truncation.sh --date 2026-06-14 --apply &
+#   nohup scripts/backfill_june_tu_truncation.sh --apply &              # 06-14..07-03
+# Options: --start D --end D (default 2026-06-14..2026-07-03), --date D,
+#          --snapshot-id N (default 12), --apply, --keep-raw.
+#
+# bash 3.2 compatible (macOS /bin/bash): no namerefs, no associative arrays.
+set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Tunables
+# ---------------------------------------------------------------------------
+# OWNER TUNABLE: after a date's re-derive, max(observed_arrival_ts) of its
+# source='trip_update' stop_events must be >= (D+1) at this UTC hour. A
+# fixed date's tail runs to ~06:55 UTC (end of service, 02:55 ET); the
+# truncated ones stop at ~01:07. Raise/lower if a weekend tail differs.
+MIN_TAIL_UTC_HOUR=5
+
+DB_NAME="${BACKFILL_DB:-wmata_dashboard}"
+ARCHIVE_DIR="archive/raw_snapshots"
+STATE_PIPELINES="derive_stop_events_from_state aggregate_runs compute_bunching upsert_system_metrics_daily upsert_route_metrics_overlay"
+
+START="2026-06-14"
+END="2026-07-03"
+SNAPSHOT_ID="12"
+APPLY=0
+KEEP_RAW=0
+LOG=""
+OURS_FILE=""   # names of raw files this script downloaded (one per line)
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+usage() {
+  # Print the usage text (the header comment's Usage block) and exit 2.
+  echo "usage: $0 [--start D --end D | --date D] [--snapshot-id N] [--apply] [--keep-raw]" >&2
+  exit 2
+}
+
+say() {
+  # say <msg...> — print to stdout and, when applying, append to the log.
+  if [ -n "$LOG" ]; then echo "$*" | tee -a "$LOG"; else echo "$*"; fi
+}
+
+run() {
+  # run <label> <cmd...> — log the label, run the command with
+  # PYTHONUNBUFFERED=1 appending output to the log, preserve its exit code.
+  # (No command substitution between the command and the rc capture.)
+  local label="$1"; shift
+  echo "== $(date -u +%FT%TZ) $label ==" | tee -a "$LOG"
+  PYTHONUNBUFFERED=1 "$@" 2>&1 | tee -a "$LOG"
+  local rc=${PIPESTATUS[0]}
+  [ "$rc" -ne 0 ] && echo "FAILED rc=$rc: $label" | tee -a "$LOG"
+  return "$rc"
+}
+
+q() {
+  # q <sql> — read-only psql query, unaligned/tuples-only output.
+  psql -d "$DB_NAME" -X -At -c "$1"
+}
+
+check_date() {
+  # check_date <value> — exit unless it looks like YYYY-MM-DD.
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+    *) echo "bad date: $1" >&2; exit 2 ;;
+  esac
+}
+
+next_day() {
+  # next_day <date> — echo date + 1 day (computed by Postgres: portable).
+  q "select (date '$1' + 1)::text"
+}
+
+dates_in_range() {
+  # dates_in_range <start> <end> — echo each date, one per line.
+  q "select d::date::text from generate_series(date '$1', date '$2', interval '1 day') d"
+}
+
+snap_args() {
+  # snap_args <pipeline> <snapshot_id> — echo "--gtfs-snapshot-id N". Unlike
+  # local_recovery_2026_07.sh this FAILS (rc 1) if the pipeline does not
+  # advertise the flag: silently omitting it would derive June against
+  # is_current (the wrong schedule).
+  if uv run python "pipelines/$1.py" --help 2>/dev/null | grep -q "gtfs-snapshot-id"; then
+    echo "--gtfs-snapshot-id $2"
+  else
+    echo "pipelines/$1.py has no --gtfs-snapshot-id flag" >&2
+    return 1
+  fi
+}
+
+tu_stats() {
+  # tu_stats <date> — echo "count|max observed_arrival_ts" for D's trip_update rows.
+  q "select count(*), coalesce(max(observed_arrival_ts)::text,'') from stop_events
+     where service_date = '$1' and source = 'trip_update'"
+}
+
+quality_stamp() {
+  # quality_stamp <date> — echo "data_quality|coverage_pct" of D's system_metrics_daily row.
+  q "select coalesce(data_quality,'')||'|'||coalesce(coverage_pct::text,'') from system_metrics_daily
+     where service_date = '$1'"
+}
+
+s3_helper() {
+  # s3_helper <mode: list|fetch> <date> — operate on D's raw TU files in S3
+  # via src.raw_archive (the refresh's own listing/verified-fetch code, WMATA
+  # trip-update stream: top-level keys only, vp/ sub-prefix cannot match).
+  #   list : print "key size local-status" per S3 object for UTC date D
+  #   fetch: download what is missing/different, print "DOWNLOADED <name>"
+  #          lines; names are also appended to $OURS_FILE.
+  uv run python - "$1" "$2" "${OURS_FILE:-/dev/null}" <<'PY'
+import sys
+from datetime import date
+from pathlib import Path
+
+import boto3
+
+from src.agency_config import load_agency_config
+from src.raw_archive import fetch_day_files, list_s3_day, streams_for_agency
+
+mode, d, ours = sys.argv[1], date.fromisoformat(sys.argv[2]), sys.argv[3]
+cfg = load_agency_config("wmata")
+tu, _vp = streams_for_agency(cfg, Path.cwd())
+s3 = boto3.client("s3")
+if mode == "list":
+    objs = list_s3_day(s3, tu, d)
+    if not objs:
+        print(f"  (no objects at s3://{tu.bucket}/{tu.prefix}{d}.*)")
+    for name in sorted(objs):
+        o = objs[name]
+        have = (tu.local_dir / name).exists()
+        print(f"  s3://{tu.bucket}/{tu.prefix}{name}  {o.size / 1e9:.2f} GB  "
+              f"{'already local (would not be deleted)' if have else 'would download'}")
+else:
+    res = fetch_day_files(s3, tu, d, log=print)
+    if not res.s3_objects:
+        print(f"ERROR: no S3 objects for UTC date {d}")
+        sys.exit(1)
+    with open(ours, "a") as fh:
+        for name in res.downloaded:
+            fh.write(name + "\n")
+            print(f"DOWNLOADED {name}")
+PY
+}
+
+delete_ours() {
+  # delete_ours <utc-date> — delete local raw files for that UTC date that
+  # this script downloaded (listed in $OURS_FILE). Pre-existing files and
+  # other dates are never touched. No-op with --keep-raw.
+  [ "$KEEP_RAW" -eq 1 ] && { say "keep-raw: leaving $1 raw files in place"; return 0; }
+  local name
+  while IFS= read -r name; do
+    case "$name" in
+      "$1".*) say "delete raw $ARCHIVE_DIR/$name"; rm -f "$ARCHIVE_DIR/$name" ;;
+    esac
+  done < "$OURS_FILE"
+}
+
+verify_after() {
+  # verify_after <date> <before_count> — apply the AFTER checks; rc 1 on failure.
+  local d="$1" bcount="$2" d1 stats acount amax ok
+  d1="$(next_day "$d")"
+  stats="$(tu_stats "$d")"
+  acount="${stats%%|*}"; amax="${stats#*|}"
+  say "AFTER  $d trip_update: count=$acount max_observed=$amax  (stamp: $(quality_stamp "$d"))"
+  ok="$(q "select ('$amax'::timestamp >= timestamp '$d1 0${MIN_TAIL_UTC_HOUR}:00:00')::text" 2>/dev/null)"
+  if [ "$ok" != "true" ]; then
+    say "VERIFY FAILED $d: max observed_arrival_ts '$amax' < $d1 0${MIN_TAIL_UTC_HOUR}:00 UTC"
+    return 1
+  fi
+  if [ "$acount" -lt "$bcount" ]; then
+    say "VERIFY FAILED $d: trip_update row count dropped ($bcount -> $acount)"
+    return 1
+  fi
+  return 0
+}
+
+process_date() {
+  # process_date <date> — steps 1-6 for one service date; rc 1 on any failure.
+  local d="$1" d1 before bcount bmax bstamp astamp p snap
+  d1="$(next_day "$d")"
+  say "=== service date $d (raw files: UTC $d + $d1, snapshot $SNAPSHOT_ID) ==="
+  before="$(tu_stats "$d")"
+  bcount="${before%%|*}"; bmax="${before#*|}"
+  bstamp="$(quality_stamp "$d")"
+  say "BEFORE $d trip_update: count=$bcount max_observed=$bmax  (stamp: $bstamp)"
+
+  if [ "$APPLY" -eq 0 ]; then
+    say "would fetch (S3 listing, nothing downloaded):"
+    s3_helper list "$d"; s3_helper list "$d1"
+    say "would run:"
+    say "  uv run python pipelines/replay_archive_to_state.py --date $d --force"
+    for p in $STATE_PIPELINES; do
+      snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
+      say "  uv run python pipelines/$p.py --all-routes --date $d $snap"
+    done
+    say "would verify: max observed_arrival_ts >= $d1 0${MIN_TAIL_UTC_HOUR}:00 UTC and count >= $bcount"
+    say "would delete: raw files this script downloaded for UTC $d (D+1 kept for the next date)"
+    return 0
+  fi
+
+  df -h . | tail -1 | tee -a "$LOG"
+  run "fetch UTC $d" s3_helper fetch "$d" || return 1
+  run "fetch UTC $d1" s3_helper fetch "$d1" || return 1
+  run "replay $d" uv run python pipelines/replay_archive_to_state.py --date "$d" --force || return 1
+  for p in $STATE_PIPELINES; do
+    snap="$(snap_args "$p" "$SNAPSHOT_ID")" || return 1
+    # shellcheck disable=SC2086
+    run "$p $d snap$SNAPSHOT_ID" uv run python "pipelines/$p.py" --all-routes --date "$d" $snap || return 1
+  done
+  say "BEFORE $d trip_update: count=$bcount max_observed=$bmax  (stamp: $bstamp)"
+  verify_after "$d" "$bcount" || return 1
+  astamp="$(quality_stamp "$d")"
+  [ "${astamp%%|*}" != "${bstamp%%|*}" ] && say "WARNING $d: data_quality stamp changed ($bstamp -> $astamp) — a now-assessable feed gap demoted it; review before relying on the date"
+  delete_ours "$d"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --start) START="${2:-}"; shift 2 ;;
+    --end) END="${2:-}"; shift 2 ;;
+    --date) START="${2:-}"; END="${2:-}"; shift 2 ;;
+    --snapshot-id) SNAPSHOT_ID="${2:-}"; shift 2 ;;
+    --apply) APPLY=1; shift ;;
+    --keep-raw) KEEP_RAW=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "unknown option: $1" >&2; usage ;;
+  esac
+done
+check_date "$START"; check_date "$END"
+case "$SNAPSHOT_ID" in ''|*[!0-9]*) echo "bad --snapshot-id" >&2; exit 2 ;; esac
+
+if [ "$APPLY" -eq 1 ]; then
+  mkdir -p logs
+  LOG="logs/backfill_june_tu_$(date +%Y%m%dT%H%M%S).log"
+  OURS_FILE="$(mktemp -t backfill_ours)"
+  say "Logging to $LOG"
+  say "*** APPLY: this rewrites stop_events / runs / aggregates (system_metrics_daily,"
+  say "*** route overlay, bunching) on the system of record '$DB_NAME' for $START..$END."
+  say "*** docs/MIGRATIONS.md requires a backup first. Proceeding without a prompt."
+else
+  say "DRY RUN (no --apply): reads only, writes nothing. Range $START..$END, snapshot $SNAPSHOT_ID."
+fi
+
+LAST=""
+for d in $(dates_in_range "$START" "$END"); do
+  process_date "$d" || { say "STOPPED at $d (first failure). Raw files left in place."; exit 1; }
+  LAST="$d"
+done
+[ -z "$LAST" ] && { say "no dates in range"; exit 1; }
+
+if [ "$APPLY" -eq 1 ]; then
+  delete_ours "$(next_day "$LAST")"
+  rm -f "$OURS_FILE"
+  say "DONE $START..$END. trip_update_state rows replayed for these dates are left in place (retention handles them)."
+  say "Next: scripts/generate_scorecard.py / re-check; then close #249."
+else
+  say "DRY RUN complete; nothing written."
+fi
