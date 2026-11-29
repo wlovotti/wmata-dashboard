@@ -389,3 +389,93 @@ def test_thin_date_matching_stored_aggregate_still_passes(pg_session):
         compute_system=_fake_system(),
     )
     assert plan.status == "write"
+
+
+def _fake_overlay_by_route(counts: dict[str, int]):
+    """Fake overlay compute with a per-route recomputed observed-headway count."""
+
+    def _compute(db, service_date, gtfs_snapshot_id=None, tz_name=None, agency=None):
+        """Return one recomputed overlay row per route in ``counts``."""
+        return [
+            {
+                "route_id": r,
+                "service_date": ISO,
+                "day_type": "weekday",
+                **OTHER,
+                **{**NEW_EWT, "ewt_n_observed_headways": n},
+            }
+            for r, n in counts.items()
+        ]
+
+    return _compute
+
+
+def _seed_route_counts(db, stored: dict[str, int]) -> None:
+    """Seed a date whose overlay rows carry the given stored observed-headway counts."""
+    _seed(db)
+    for r in db.query(RouteMetricsDailyOverlay).filter_by(service_date=ISO).all():
+        r.ewt_n_observed_headways = stored[r.route_id]
+    db.flush()
+
+
+def test_is_route_fragment_of_stored_floor_and_unjudgeable_cases():
+    """Judged only at stored >= minimum; below the ratio is a fragment; NULL/0 never is."""
+    stored = 100
+    cut = int(stored * tool.ROUTE_FRAGMENT_MIN_RATIO)
+    assert tool.is_route_fragment_of_stored(stored, cut - 1)
+    assert not tool.is_route_fragment_of_stored(stored, cut)
+    assert tool.is_route_fragment_of_stored(tool.ROUTE_FRAGMENT_MIN_STORED, 0)
+    assert not tool.is_route_fragment_of_stored(tool.ROUTE_FRAGMENT_MIN_STORED - 1, 0)
+    assert not tool.is_route_fragment_of_stored(None, 0)
+    assert not tool.is_route_fragment_of_stored(0, 0)
+
+
+@pytest.mark.integration
+def test_one_fragment_route_refuses_whole_date_and_names_it(pg_session):
+    """Date total passes (>= 50%) but one substantial route is under its floor: whole date refused."""
+    _seed_route_counts(pg_session, {"D50": 400, "D10": 40})
+    (plan,) = tool.plan_recompute(
+        pg_session,
+        WMATA,
+        D,
+        D,
+        compute_overlay=_fake_overlay_by_route({"D50": 400, "D10": 10}),  # 410 vs 440 total
+        compute_system=_fake_system(),
+    )
+    assert plan.status == "refused"
+    assert "D10 10 vs 40 stored" in plan.reason
+    assert "D50" not in plan.reason
+    assert tool.format_plan(plan).startswith("REFUSED")
+    with pytest.raises(ValueError):
+        tool.apply_plan(pg_session, plan)
+
+
+@pytest.mark.integration
+def test_low_count_route_below_minimum_stored_does_not_refuse(pg_session):
+    """A route stored under the minimum is not judged even if it recomputes to 0."""
+    low = tool.ROUTE_FRAGMENT_MIN_STORED - 1
+    _seed_route_counts(pg_session, {"D50": 400, "D10": low})
+    (plan,) = tool.plan_recompute(
+        pg_session,
+        WMATA,
+        D,
+        D,
+        compute_overlay=_fake_overlay_by_route({"D50": 400, "D10": 0}),
+        compute_system=_fake_system(),
+    )
+    assert plan.status == "write"
+
+
+@pytest.mark.integration
+def test_route_at_or_above_ratio_writes(pg_session):
+    """A route exactly at the ratio is not a fragment; the date writes."""
+    _seed_route_counts(pg_session, {"D50": 400, "D10": 40})
+    (plan,) = tool.plan_recompute(
+        pg_session,
+        WMATA,
+        D,
+        D,
+        compute_overlay=_fake_overlay_by_route({"D50": 400, "D10": 20}),
+        compute_system=_fake_system(),
+    )
+    assert plan.status == "write"
