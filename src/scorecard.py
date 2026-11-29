@@ -1845,7 +1845,10 @@ NOT_LIKE_FOR_LIKE_NOTE = "not like-for-like with {subject}, see Summary"
 
 # Revision of the report wording (issue #271). Written into ``method`` by
 # `build_scorecard`; JSON without it (every report generated before #271) is
-# rendered with the original wording so it re-renders byte-identically.
+# rendered with the original wording so it re-renders byte-identically. Any
+# new rendered text, including text driven by a field that older JSON can
+# already contain (e.g. ``like_for_like``), must be gated on `_revised`; only
+# text driven by a field older JSON cannot contain may rely on that field alone.
 NOTES_REVISION = 2
 
 
@@ -1890,10 +1893,15 @@ def _ewt_label(metric: str, old_dates: set[str] | None, lfl: str | None = None) 
 def _peer_lfl_subjects(scorecard: dict, subject: dict) -> dict[str, str]:
     """``{peer_key: subject display name}`` for peers whose EWT is not like-for-like (issue #271).
 
-    Driven only by ``comparison[peer]["ewt"]["like_for_like"] is False``;
-    True, or the key absent (older JSON), yields no entry so the peer section
-    renders without the marker.
+    Driven by ``comparison[peer]["ewt"]["like_for_like"] is False`` and gated
+    on the revision: ``like_for_like`` already exists in reports written
+    before ``method.notes_revision`` (PR #281), so a report without the
+    revision gets no marker, however its comparison reads. True, or the key
+    absent, also yields no entry. The Summary explains every reason the
+    marker can fire for (see `_scope_differs_lines`).
     """
+    if not _revised(scorecard.get("method")):
+        return {}
     return {
         peer: subject["display_name"]
         for peer, by_metric in (scorecard.get("comparison") or {}).items()
@@ -2082,10 +2090,11 @@ def _describe_pattern(p: dict) -> str:
     return f"timetable substitution not seen on nearby dates, comparable trip count ({share})"
 
 
-def group_pattern_runs(patterns: list[dict]) -> list[dict]:
+def group_pattern_runs(patterns: list[dict], by_day_type: bool = False) -> list[dict]:
     """Collapse consecutive same-description pattern dates into runs for display.
 
-    Dates join a run when they share kind, description and (except for
+    Dates join a run when they share kind, description, (with ``by_day_type``,
+    set for revised reports) day type, and (except for
     schedule changes and differing timetables, which may use per-weekday
     service ids) active services,
     and fall within 3 days of the previous date (so a weekday run spans the
@@ -2101,7 +2110,7 @@ def group_pattern_runs(patterns: list[dict]) -> list[dict]:
             if p["kind"] in ("service_change", "timetable_differs")
             else tuple(p["active_services"])
         )
-        key = (p["kind"], services, desc)
+        key = (p["kind"], services, desc, p["day_type"] if by_day_type else None)
         d = date_type.fromisoformat(p["date"])
         if (
             runs
@@ -2373,7 +2382,7 @@ def _render_data_quality(section: dict, rev: bool = False) -> list[str]:
                     else f"{r['start']} to {r['end']} ({r['n_dates']} dates)"
                 )
                 + f" ({'/'.join(r['day_types'])}: {r['description']})"
-                for r in group_pattern_runs(patterns)
+                for r in group_pattern_runs(patterns, by_day_type=rev)
             )
         )
     else:
@@ -2505,14 +2514,16 @@ def _gate_scope_text(section: dict) -> str | None:
     )
 
 
-def _scope_differs_lines(scorecard: dict, subject: dict) -> list[str]:
+def _scope_differs_lines(scorecard: dict, subject: dict, rev: bool = False) -> list[str]:
     """Summary lines for EWT comparisons whose frequent-service scope differs.
 
     Driven by ``comparison[peer]["ewt"]["not_like_for_like_reasons"]``;
     absent in older JSON, which therefore renders no line. Each line gives
     both agencies' gates, scheduled wait times and EWT as a share of SWT,
     and says the absolute gap in seconds is not a like-for-like comparison.
-    The share is context for the caution, not an endorsed metric.
+    The share is context for the caution, not an endorsed metric. A revised
+    report also gets a line for a method difference whose direction is
+    robust (a non-robust one is explained under "not robust").
     """
     lines = []
     for peer, by_metric in (scorecard.get("comparison") or {}).items():
@@ -2520,11 +2531,22 @@ def _scope_differs_lines(scorecard: dict, subject: dict) -> list[str]:
         reasons = comp.get("not_like_for_like_reasons", [])
         peer_section = scorecard["agencies"][peer]
         s_name, p_name = subject["display_name"], peer_section["display_name"]
+        if rev and "ewt_method_differs" in reasons and comp.get("direction_robust"):
+            # The "not robust" list explains a method difference only when the
+            # direction is not robust; give a robust one its own line, so the
+            # like-for-like marker always has a Summary line to point at.
+            lines.append(
+                f"- {METRIC_LABELS['ewt']}: {s_name} and {p_name} figures in this period were "
+                "not all computed under the same method (the 120-minute long-gap rule; see the "
+                "method coverage note below), so the difference between them is not "
+                "like-for-like and is not a finding, although its direction is the same under "
+                "every variant."
+            )
         if "frequent_service_scope_undetermined" in reasons:
             lines.append(
                 f"- {METRIC_LABELS['ewt']}: the frequent-service scope of {s_name} or {p_name} "
-                "could not be determined (its designated-route config could not be loaded when "
-                "this report was generated), so it cannot be established that the two figures "
+                "could not be determined (its designated-route config could not be loaded, or lists no "
+                "medium-frequency routes, when this report was generated), so it cannot be established that the two figures "
                 "pool the same scheduled service. The difference in excess wait time is "
                 "therefore not shown to be like-for-like and is not a finding."
             )
@@ -2559,6 +2581,13 @@ def _scope_differs_lines(scorecard: dict, subject: dict) -> list[str]:
 
 
 _BUS_ONLY_METRICS = frozenset({"ewt", "bunching"})
+# Which dominance flag (`dominated_routes`) belongs to each headline metric.
+_DOMINANCE_FLAG_FOR_METRIC = {
+    "otp": "otp",
+    "service_delivered": "otp",
+    "ewt": "ewt",
+    "bunching": "ewt",
+}
 
 
 def _dominated_detail(dominated: list[dict], metric: str) -> str:
@@ -2569,7 +2598,9 @@ def _dominated_detail(dominated: list[dict], metric: str) -> str:
     (rail or streetcar) lines: the EWT and bunching figures are bus-only, so
     those lines cannot affect them, while the OTP and service-delivered
     variants do drop them. Also names a date that alone accounts for the
-    domination of two or more of the dropped routes.
+    domination of two or more of the dropped routes flagged on this metric's
+    test (OTP for OTP and service delivered, EWT for EWT and bunching; bus
+    routes only for the bus-only metrics).
     """
     if not dominated or any("mode" not in e for e in dominated):
         return ""
@@ -2584,9 +2615,14 @@ def _dominated_detail(dominated: list[dict], metric: str) -> str:
             else f"{len(rail)} of them are rail or streetcar lines ({names}), which this "
             "variant removes along with the bus routes"
         )
+    flag = _DOMINANCE_FLAG_FOR_METRIC.get(metric, metric)
     by_date: dict[str, list[str]] = defaultdict(list)
     for e in dominated:
-        if e.get("dominated_by_date"):
+        # Only routes flagged on this metric's own dominance test count, and for
+        # the bus-only metrics only bus routes (rail cannot affect the figure).
+        if metric in _BUS_ONLY_METRICS and e["mode"] != "bus":
+            continue
+        if e.get("dominated_by_date") and flag in e.get("metrics", []):
             by_date[e["dominated_by_date"]].append(e["route_id"])
     for iso, ids in sorted(by_date.items()):
         if len(ids) >= 2:
@@ -2611,7 +2647,7 @@ def _render_summary(scorecard: dict, subject: dict, peers: list[dict]) -> list[s
     header = ["Metric", subject["display_name"], *[p["display_name"] for p in peers]]
     body: list[list[str]] = []
     notes: list[str] = []
-    scope_lines = _scope_differs_lines(scorecard, subject)
+    scope_lines = _scope_differs_lines(scorecard, subject, _revised(scorecard["method"]))
     for metric in HEADLINE_METRICS:
         row = [METRIC_LABELS[metric]]
         if metric == "ewt" and scope_lines:
@@ -2865,7 +2901,10 @@ _SERVICE_PATTERN_TEXT_REV = (
     "one-sided drop (a timetable change) does not trigger this. Any other date that does not "
     "run the usual service set is listed once as a timetable that differs from the usual "
     "one (a schedule change, an added or substituted timetable). Such dates and dates whose "
-    "pattern is unknown are listed but do not alter the split."
+    "pattern is unknown are listed but do not alter the split. The neighbouring-weeks "
+    "comparison needs both adjacent weeks at full service, so a reduced stretch of two or "
+    "more consecutive weeks, or a reduced week at the edge of the feed, is not detected: "
+    "its dates keep the same-week comparison and are not flagged as holiday-type."
 )
 
 
@@ -2880,8 +2919,9 @@ _LIKE_FOR_LIKE_TEXT = (
     "stable, but the figures measure different service and the gap is not a finding. The "
     "frequent-service scope is read from the current `config/frequent_routes.yaml` when the "
     "report is generated, which may differ from the config in force when the stored "
-    "aggregates were computed; if that file cannot be loaded, the scope is reported as "
-    "undetermined rather than as equal."
+    "aggregates were computed; if that file cannot be loaded or lists no medium-frequency "
+    "routes for an agency that has such a tier, the scope is reported as undetermined "
+    "rather than as equal."
 )
 
 

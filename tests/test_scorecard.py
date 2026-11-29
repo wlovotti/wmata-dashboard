@@ -1321,6 +1321,7 @@ def _scope_card(wmata_tiers: dict, sfmta_tiers: dict) -> dict:
     for agency, tiers in (("wmata", wmata_tiers), ("sfmta", sfmta_tiers)):
         card["agencies"][agency]["ewt_scope"] = {"default_gate_sec": 900, "tiers": tiers}
     card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
+    card["method"]["notes_revision"] = sc.NOTES_REVISION  # like-for-like markers need the revision
     return card
 
 
@@ -1585,11 +1586,13 @@ def _dominated_card(db_session, entries: list[dict], metrics_moved: tuple[str, .
     return card
 
 
-def _entry(route_id: str, mode: str | None, date_: str | None) -> dict:
+def _entry(
+    route_id: str, mode: str | None, date_: str | None, metrics: tuple[str, ...] = ("otp",)
+) -> dict:
     """A dominated-route entry as `build_agency_section` writes it."""
     return {
         "route_id": route_id,
-        "metrics": ["otp"],
+        "metrics": list(metrics),
         "issue": None,
         "mode": mode,
         "dominated_by_date": date_,
@@ -1612,8 +1615,9 @@ def test_peer_variant_names_rail_lines_and_shared_date(db_session):
     assert "4 routes; route detail not shown for peers" in otp_line
     assert "2 of them are rail or streetcar lines (F, K), which this variant removes" in otp_line
     assert "cannot affect this bus-only figure" in ewt_line
-    for line in (otp_line, ewt_line):
-        assert "3 of them (F, K, 14) are dominated by the single date 2026-10-21 alone" in line
+    # The shared date is named per metric (see test_shared_date_is_counted_per_metric).
+    assert "3 of them (F, K, 14) are dominated by the single date 2026-10-21 alone" in otp_line
+    assert "single date" not in ewt_line  # only one bus route is flagged on it
 
 
 @pytest.mark.parametrize(
@@ -1780,3 +1784,115 @@ def test_like_for_like_marker_absent_or_true_renders_nothing_extra():
         for key in ("like_for_like", "not_like_for_like_reasons"):
             by_metric["ewt"].pop(key)
     assert "not like-for-like with" not in sc.render_markdown(card)
+
+
+@pytest.mark.smoke
+def test_pr281_era_report_fixture_rerenders_byte_identical():
+    """The October report as published by PR #281 (has ``like_for_like`` but no ``notes_revision``).
+
+    Regression for review finding F1: new wording driven by a field that
+    pre-revision JSON can already contain must still be gated on
+    ``method.notes_revision``.
+    """
+    from pathlib import Path
+
+    fixtures = Path(__file__).resolve().parent / "fixtures" / "scorecard"
+    card = json.loads((fixtures / "pr281_era_2026-10.json").read_text())
+    assert "notes_revision" not in card["method"]
+    assert sc.render_markdown(card) == (fixtures / "pr281_era_2026-10.md").read_text()
+
+
+def test_shared_date_is_counted_per_metric(db_session):
+    """Two rail lines share a dominating date on OTP: the OTP note names it, the EWT note does not."""
+    entries = [
+        _entry("F", "non_bus", "2026-10-21", ("otp",)),
+        _entry("K", "non_bus", "2026-10-21", ("otp",)),
+        _entry("14", "bus", None, ("ewt",)),
+    ]
+    md = sc.render_markdown(_dominated_card(db_session, entries, ("otp", "ewt", "bunching")))
+    summary = md.split("## WMATA Metrobus")[0]
+    line = {
+        m: next(x for x in summary.splitlines() if f"SFMTA (Muni) {m}" in x)
+        for m in ("on-time performance", "excess wait time", "bunching rate")
+    }
+    assert (
+        "2 of them (F, K) are dominated by the single date 2026-10-21 alone"
+        in line["on-time performance"]
+    )
+    for m in ("excess wait time", "bunching rate"):
+        assert "cannot affect this bus-only figure" in line[m]
+        assert "single date" not in line[m]
+
+
+def test_bus_routes_sharing_a_date_on_ewt_are_named_for_ewt_only(db_session):
+    """Two bus routes flagged on EWT share a date: named in the EWT note, not in the OTP note."""
+    entries = [
+        _entry("14", "bus", "2026-10-21", ("ewt",)),
+        _entry("9", "bus", "2026-10-21", ("ewt",)),
+    ]
+    md = sc.render_markdown(_dominated_card(db_session, entries, ("otp", "ewt")))
+    summary = md.split("## WMATA Metrobus")[0]
+    ewt = next(x for x in summary.splitlines() if "SFMTA (Muni) excess wait time" in x)
+    otp = next(x for x in summary.splitlines() if "SFMTA (Muni) on-time performance" in x)
+    assert "2 of them (14, 9) are dominated by the single date 2026-10-21 alone" in ewt
+    assert "single date" not in otp
+
+
+@pytest.mark.smoke
+def test_pattern_runs_split_by_day_type_when_revised():
+    """A Saturday no longer joins a weekday run (revised reports); older reports keep one run."""
+    pats = [
+        {
+            "date": f"2026-09-{d:02d}",
+            "kind": "timetable_differs",
+            "day_type": "saturday" if d == 12 else "weekday",
+            "active_services": ["X"],
+        }
+        for d in (8, 9, 10, 11, 12)
+    ]
+    runs = sc.group_pattern_runs(pats, by_day_type=True)
+    assert [(r["start"], r["end"], r["day_types"]) for r in runs] == [
+        ("2026-09-08", "2026-09-11", ["weekday"]),
+        ("2026-09-12", "2026-09-12", ["saturday"]),
+    ]
+    old = sc.group_pattern_runs(pats)
+    assert len(old) == 1 and old[0]["day_types"] == ["weekday", "saturday"]
+
+
+@pytest.mark.smoke
+def test_method_only_difference_with_robust_direction_has_a_summary_line():
+    """The marker's "see Summary" target exists when only the EWT method differs (F7)."""
+    card = _scope_card({}, {})
+    comp = card["comparison"]["sfmta"]["ewt"]
+    comp.update(
+        {
+            "like_for_like": False,
+            "not_like_for_like_reasons": ["ewt_method_differs"],
+            "method_comparable": False,
+            "direction_robust": True,
+        }
+    )
+    md = sc.render_markdown(card)
+    summary = md.split("## WMATA Metrobus")[0]
+    assert "(not like-for-like with WMATA Metrobus, see Summary)" in md
+    assert "Differences that are not like-for-like:" in summary
+    assert "not all computed under the same method" in summary
+    assert "its direction is the same under every variant" in summary
+    assert "Differences that are not robust:" not in summary
+    # Unrevised JSON gets neither marker nor line.
+    del card["method"]["notes_revision"]
+    old = sc.render_markdown(card)
+    assert "not like-for-like" not in old
+
+
+@pytest.mark.smoke
+def test_method_text_states_masking_limitation_and_undetermined_wording():
+    """Revised Method names the two-week/edge limitation; undetermined line covers empty tiers."""
+    card = _scope_card({}, {})
+    md = sc.render_markdown(card)
+    assert "a reduced stretch of two or more consecutive weeks, or a reduced week at the edge" in md
+    assert "lists no medium-frequency routes" in md  # Method sentence
+    card["agencies"]["wmata"]["ewt_scope"]["tiers_unavailable"] = True
+    card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
+    md = sc.render_markdown(card)
+    assert "could not be loaded, or lists no medium-frequency routes, when this report" in md
