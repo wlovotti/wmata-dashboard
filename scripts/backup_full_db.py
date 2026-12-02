@@ -48,7 +48,14 @@ AGENCIES = ("wmata", "sfmta")
 def database_size_bytes(db_url: str, runner=subprocess.run) -> int:
     """Return ``pg_database_size`` of the DB (read-only; upper bound for the compressed dump)."""
     proc = runner(
-        [pg_tool("psql"), libpq_url(db_url), "-Atc", "SELECT pg_database_size(current_database())"],
+        [
+            pg_tool("psql"),
+            "-X",
+            "-At",
+            "-c",
+            "SELECT pg_database_size(current_database())",
+            libpq_url(db_url),
+        ],
         capture_output=True,
         text=True,
     )

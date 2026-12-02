@@ -1776,14 +1776,24 @@ Homebrew PostgreSQL 16 client tools (`$PG_BIN_DIR` overrides the lookup).
   dump: create the schema, restore the newest aggregates dump, reload GTFS
   from `gtfs-archive/` / the GTFS exports, and re-derive service dates
   >= 2026-08-22 from S3 raw with `refresh_by_day` (days of replay). Stop-level
-  rows and VP for dates before 2026-08-22 are then recoverable only from the
-  VM's final dumps in S3 (`final-dumps/`; the `wmata-db-backups/` copies
-  expire — see §12.4) or the WMATA VP parquet (5/03–8/01); aggregates for
-  those dates come from the aggregates dump. So take a full dump before
-  any retention `--apply` that deletes un-rederivable rows.
+  rows and VP for dates before 2026-08-22 are then recoverable only from
+  the CSV exports taken before a retention delete (`retention-exports/`,
+  §12.4 step 3), the VM's final dumps in S3 (`final-dumps/`), or the WMATA
+  VP parquet (5/03–8/01); aggregates for those dates come from the
+  aggregates dump. **`final-dumps/` is stale for anything changed after
+  2026-08-31.**
+- **A full dump in `wmata-db-backups/` is a rolling copy of at most 90
+  days** (that prefix has a 90-day expiry lifecycle rule; the bucket and
+  rule are unchanged). Re-take it at least quarterly, or copy it by hand
+  to a non-expiring prefix if it must outlive that. Before any retention
+  `--apply` that deletes un-rederivable rows, do **not** rely on such a
+  dump as the safety copy: take the §12.4 step 3 exports into
+  `retention-exports/` (no lifecycle rule) and keep those.
 - Anything an aggregates dump post-dates (e.g. a backfill run after it) is
   lost on restore; the refresh takes a new dump each run, which is why it
-  is automatic.
+  is automatic. Every successful refresh adds about 2 small objects
+  (~4 MB per run) to `retention-exports/`, which has no lifecycle rule:
+  unbounded growth, but tiny.
 
 **Restore procedures** (always into a scratch DB first; use the v16 tools,
 e.g. `export PATH=/opt/homebrew/opt/postgresql@16/bin:$PATH`):
@@ -1799,7 +1809,10 @@ for t in system_metrics_daily route_metrics_daily_overlay route_headway_metrics;
 # to repair the live DB instead, restore into scratch and copy the needed rows back
 # (INSERT ... SELECT / \copy); never pg_restore --clean into the primary.
 
-# Full dump -> scratch DB (stream; needs ~65 GB free for WMATA)
+# Full dump -> scratch DB. Only restore a finished <db>_full_<ts>.dump; an object
+# ending in .partial is an unfinished or failed upload (e.g. the process was
+# killed) and is NEVER a backup -- ignore or delete it.
+# (stream; needs ~65 GB free for WMATA)
 createdb wmata_restore_full
 aws s3 cp s3://wmata-dashboard-backups/wmata-db-backups/wmata_dashboard_full_<ts>.dump - \
   | pg_restore -d wmata_restore_full --no-owner --jobs 1

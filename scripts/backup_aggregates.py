@@ -37,6 +37,7 @@ from src.db_backup import (  # noqa: E402
     aggregates_key,
     db_name_from_url,
     dump_aggregates,
+    redacted_url,
     timestamp,
 )
 
@@ -65,9 +66,8 @@ def main(argv=None, runner=None) -> int:
                 db = db_name_from_url(url)
                 key = aggregates_key(db, ts)
                 if args.dry_run:
-                    print(
-                        f"[dry run] {name}: {' '.join(aggregates_dump_cmd(f'postgresql:///{db}', '<tmp file>'))}"
-                    )
+                    cmd = aggregates_dump_cmd(redacted_url(url), "<tmp file>")
+                    print(f"[dry run] {name}: {' '.join(cmd)}")
                     print(f"[dry run] {name}: would upload to s3://{BUCKET}/{key} and size-check")
                     continue
                 kwargs = {"runner": runner} if runner else {}

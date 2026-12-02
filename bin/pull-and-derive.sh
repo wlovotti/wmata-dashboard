@@ -46,6 +46,8 @@
 # uploads them to s3://wmata-dashboard-backups/retention-exports/ with a size
 # check (the docs/DEPLOYMENT.md 12.4 runbook step). --skip-backup omits it.
 # A backup failure exits 4 with a loud message; the refresh itself is kept.
+# (This wrapper exit 4 is unrelated to run_daily_batch's internal guard code 4,
+# which refresh_by_day handles and never reaches the wrapper's exit status.)
 # The full pg_dump is a separate owner-run tool: scripts/backup_full_db.py.
 #
 # --dry-run writes nothing: it skips the GTFS reload and the lock and only

@@ -61,9 +61,13 @@ def test_dry_run_skips_reload_and_lock(tmp_path):
 @pytest.mark.smoke
 def test_skip_backup_is_stripped_and_skips_backup(tmp_path):
     """--skip-backup never reaches refresh_by_day and no backup runs (dry run and real)."""
-    calls = _run_script(tmp_path, "--dry-run", "--skip-backup", "--agency", "wmata")
+    calls = _run_script(tmp_path / "dry", "--dry-run", "--skip-backup", "--agency", "wmata")
     assert not any("backup" in c for c in calls)
     assert calls[0] == f"{CHECK} --dry-run --agency wmata"
+    calls = _run_script(tmp_path / "real", "--skip-backup", "--agency", "wmata")
+    assert not any("backup" in c for c in calls)
+    refresh = [c for c in calls if c.startswith("run python -m pipelines.refresh_by_day")]
+    assert refresh and not any("--skip-backup" in c for c in calls)
 
 
 @pytest.mark.smoke

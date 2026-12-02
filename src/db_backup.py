@@ -46,14 +46,50 @@ MIN_FULL_DUMP_BYTES = 1_000_000
 PG_BIN_CANDIDATES = ("/opt/homebrew/opt/postgresql@16/bin", "/usr/local/opt/postgresql@16/bin")
 
 
+REQUIRED_PG_MAJOR = 16
+
+
+def _tool_major_version(path: str) -> int | None:
+    """Return the major version reported by ``<path> --version``, or None if unreadable."""
+    try:
+        proc = subprocess.run([path, "--version"], capture_output=True, text=True)
+    except OSError:
+        return None
+    match = re.search(r"(\d+)(?:\.\d+)*", proc.stdout) if proc.returncode == 0 else None
+    return int(match.group(1)) if match else None
+
+
 def pg_tool(name: str) -> str:
-    """Return the path of a PostgreSQL client tool, preferring ``$PG_BIN_DIR`` then v16 dirs."""
-    dirs = [os.environ["PG_BIN_DIR"]] if os.environ.get("PG_BIN_DIR") else list(PG_BIN_CANDIDATES)
-    for d in dirs:
-        candidate = os.path.join(d, name)
-        if os.access(candidate, os.X_OK):
-            return candidate
-    return shutil.which(name) or name
+    """Return the path of a PostgreSQL 16 client tool.
+
+    Lookup order: ``$PG_BIN_DIR`` (an error if set but lacking the tool), the
+    Homebrew ``postgresql@16`` dirs, then PATH. The resolved tool's major
+    version must be 16 or ``BackupError`` explains why (a v14 ``pg_dump`` on
+    PATH would otherwise fail confusingly against the v16 server).
+    """
+    env_dir = os.environ.get("PG_BIN_DIR")
+    if env_dir:
+        path = os.path.join(env_dir, name)
+        if not os.access(path, os.X_OK):
+            raise BackupError(f"$PG_BIN_DIR is set to {env_dir!r} but has no executable {name}")
+    else:
+        path = next(
+            (
+                os.path.join(d, name)
+                for d in PG_BIN_CANDIDATES
+                if os.access(os.path.join(d, name), os.X_OK)
+            ),
+            None,
+        ) or shutil.which(name)
+        if not path:
+            raise BackupError(f"{name} not found; install postgresql@16 or set $PG_BIN_DIR")
+    major = _tool_major_version(path)
+    if major != REQUIRED_PG_MAJOR:
+        raise BackupError(
+            f"{path} is PostgreSQL major version {major}, need {REQUIRED_PG_MAJOR}; "
+            f"install postgresql@{REQUIRED_PG_MAJOR} or point $PG_BIN_DIR at its bin dir"
+        )
+    return path
 
 
 class BackupError(RuntimeError):
@@ -71,6 +107,14 @@ def db_name_from_url(url: str) -> str:
 def libpq_url(url: str) -> str:
     """Strip a SQLAlchemy driver suffix (``postgresql+psycopg2://``) so pg_dump accepts the URL."""
     return re.sub(r"^(postgres(?:ql)?)\+[A-Za-z0-9_]+://", r"\1://", url)
+
+
+def redacted_url(url: str) -> str:
+    """Return ``postgresql://host:port/db`` for ``url``: the real target, never user or password."""
+    parts = urlparse(libpq_url(url))
+    host = parts.hostname or "localhost"
+    port = f":{parts.port}" if parts.port else ""
+    return f"postgresql://{host}{port}{parts.path}"
 
 
 def timestamp(now: datetime | None = None) -> str:
@@ -117,7 +161,7 @@ def s3_object_size(key: str, runner=subprocess.run) -> int:
 
 def aggregates_dump_cmd(db_url: str, out_path: str) -> list[str]:
     """Return the ``pg_dump`` argv that dumps the aggregate tables of ``db_url`` to ``out_path``."""
-    cmd = [pg_tool("pg_dump"), "-Fc", "-d", libpq_url(db_url)]
+    cmd = [pg_tool("pg_dump"), "-Fc", "--strict-names", "-d", libpq_url(db_url)]
     for table in AGGREGATE_TABLES:
         cmd += ["-t", table]
     return cmd + ["-f", out_path]
@@ -147,28 +191,70 @@ def dump_aggregates(db_url: str, ts: str, tmp_dir: str, runner=subprocess.run) -
     return path, key
 
 
-def stream_full_dump(db_url: str, key: str, expected_size: int, runner=subprocess.Popen) -> None:
-    """Stream ``pg_dump -Fc`` straight into ``aws s3 cp -`` (no local file).
+def _discard_partial(partial_key: str) -> None:
+    """Best-effort ``aws s3 rm`` of a ``.partial`` object; never raises."""
+    try:
+        subprocess.run(
+            ["aws", "s3", "rm", f"s3://{BUCKET}/{partial_key}"], capture_output=True, text=True
+        )
+    except OSError:
+        pass
 
-    Both processes' exit codes are checked (the pipeline is not trusted to
-    report the first one). ``expected_size`` lets the aws CLI pick part sizes
-    for a stream larger than 50 GB.
+
+def stream_full_dump(
+    db_url: str,
+    key: str,
+    expected_size: int,
+    runner=subprocess.Popen,
+    min_bytes: int = MIN_FULL_DUMP_BYTES,
+) -> None:
+    """Stream ``pg_dump -Fc`` into ``<key>.partial`` and promote it only when it is good.
+
+    ``pg_dump | aws s3 cp -`` uploads whatever bytes arrive, so a mid-stream
+    pg_dump failure would otherwise leave a truncated object that looks like
+    the newest dump. Instead the stream goes to ``<key>.partial``; only when
+    both exit codes are 0 and the object is at least ``min_bytes`` is it
+    moved (server-side ``aws s3 mv``, fine above 5 GB) to ``key``. On any
+    failure the partial object is removed (best effort) and ``BackupError``
+    is raised. A leftover ``.partial`` is never a backup.
+    ``expected_size`` lets the aws CLI pick part sizes for a >50 GB stream.
     """
+    partial_key = f"{key}.partial"
     dump = runner([pg_tool("pg_dump"), "-Fc", "-d", libpq_url(db_url)], stdout=subprocess.PIPE)
-    up = runner(
-        [
-            "aws",
-            "s3",
-            "cp",
-            "-",
-            f"s3://{BUCKET}/{key}",
-            "--expected-size",
-            str(expected_size),
-        ],
-        stdin=dump.stdout,
-    )
+    try:
+        up = runner(
+            [
+                "aws",
+                "s3",
+                "cp",
+                "-",
+                f"s3://{BUCKET}/{partial_key}",
+                "--expected-size",
+                str(expected_size),
+            ],
+            stdin=dump.stdout,
+        )
+    except BaseException:
+        dump.kill()
+        dump.wait()
+        raise
     dump.stdout.close()
     up_rc = up.wait()
     dump_rc = dump.wait()
     if dump_rc != 0 or up_rc != 0:
+        _discard_partial(partial_key)
         raise BackupError(f"streaming dump failed (pg_dump rc={dump_rc}, aws rc={up_rc})")
+    try:
+        size = s3_object_size(partial_key)
+        if size < min_bytes:
+            raise BackupError(f"{partial_key} is only {size} bytes — implausibly small")
+        mv = subprocess.run(
+            ["aws", "s3", "mv", f"s3://{BUCKET}/{partial_key}", f"s3://{BUCKET}/{key}"],
+            capture_output=True,
+            text=True,
+        )
+        if mv.returncode != 0:
+            raise BackupError(f"promoting {partial_key} to {key} failed: {mv.stderr.strip()}")
+    except BackupError:
+        _discard_partial(partial_key)
+        raise
