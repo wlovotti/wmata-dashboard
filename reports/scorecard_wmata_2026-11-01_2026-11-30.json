@@ -1,0 +1,2390 @@
+{
+  "schema_version": 2,
+  "title": "WMATA Metrobus bus scorecard, 2026-11-01 to 2026-11-30",
+  "period": {
+    "start": "2026-11-01",
+    "end": "2026-11-30",
+    "n_days": 30
+  },
+  "generated_at_utc": "2026-12-02T20:30:04",
+  "generator": "scripts/generate_scorecard.py",
+  "provenance": {
+    "git_commit": "37014f6b2a8437a7c24623aa96c797ea54ac2118",
+    "git_dirty_paths": [],
+    "source_sha256": {
+      "api/__init__.py": "e2580af7cfcec064492588a87e83020869db0d4d5c828664c812c58ed6ba0546",
+      "api/aggregations.py": "5e64f2df02ac719a76be31fb4622dc07b981552a5f4638dc28d0758f28dc1c26",
+      "config/agencies/sfmta.yaml": "334c8e6b4f8eeaa1483b5ecdf312771d7a4c5599b5931a43197ae65bf83eff30",
+      "config/agencies/wmata.yaml": "c1d35cc3b7af76275a58655c36ce95a1eebf9f9ad9d2848bb780ccbe580235a3",
+      "config/frequent_routes.yaml": "01d0952f2674a6bf9efd50d0674cce5b38621c262bdc090e45a0a865349ca691",
+      "config/scorecard_annotations.yaml": "60885232811b1af491811e930c53c73542b28500ab532ac536f0417bfd885d4c",
+      "scripts/generate_scorecard.py": "c9519636399b3647007d5ed8da07234a5c2ef81cb1b1971babce5e3275926f30",
+      "src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/agency_config.py": "95073452cc613b0e4e60eb153d8d9e82ec96ed5740b5e598bb3b58daa0cc268b",
+      "src/analytics.py": "2d8d32f9a11606cb25cc7f425f116bdced69db7ce1b3e0429af83c437ae74a20",
+      "src/bunching.py": "0f59654c0142c4085ab59994983ba6d96e743089569a47ea75dd6842f7187bc2",
+      "src/data_completeness.py": "c4f6839c666d36e54b326e7d3ac77c27ca7fc63555457da365926ea877578d21",
+      "src/database.py": "56346925bfcb28bbf718c9a6cb7be0ff089559cf2b2cff9f241395daaf58f539",
+      "src/diagnosis_hash.py": "0a97faeef982509cce5601c12d2b921e5d5c5c2141a4416475ab0f5fee8d88d1",
+      "src/ewt.py": "87431f0fb24827a69877fbcfc1a7a08dce971233b9883dd74201459af2f00bbb",
+      "src/excess_trip_time.py": "dd0f8e746a140881187f7fc23c60d6ac9fbb522a9510d03e05b92a996690e3de",
+      "src/frequent_routes.py": "48e4fc8d158fc1e151b4dd5a5028d9e04337ea9e983ece15eaddac2abbc0db2c",
+      "src/gtfs_calendar.py": "0c2b836999863586a10c9ac7f4a9092b58e51fd10dc34e39d2c17ca363f65630",
+      "src/gtfs_versioning.py": "977a5fd56387d0c7e92d5aeb25efed4bafdb2023a44e7e6434f70109d8ba5e5f",
+      "src/models.py": "72c65c9e4183d960301ee5c6047739faf0157e0b9105274bae8649727e777b31",
+      "src/otp_constants.py": "4e13e84cc670015df4fb09cd54930ea5a287e963924660e7f05e4e65e2291424",
+      "src/otp_metrics.py": "62ea77456abc3cd959e1a23651d12cc1957e91dd65f62839c8226a3c72c2d075",
+      "src/route_targets.py": "eb98f9ac64b30c635f23d74de7a8edae4ee0a0c7f937ee6b893c9deb337c48d9",
+      "src/scorecard.py": "3b78fcdfbff5825d33f53e54d358e1b54bf50e58645f4d7f769288084161a1ba",
+      "src/service_delivered.py": "8710a5a1e2be3c84746fa272a590e143f9b369e7ad2ecb7e04e2c7c25cd286f6",
+      "src/service_profile.py": "c14eee937468259dc0b60516106cb1030bb6e9d22a94c594088f4b39dbfe1fe4",
+      "src/shape_simplify.py": "22bd7d7bdbb447e7daa9c6c415c6e84c04dee4ed4cbfcbacdc18e4bccd84a887",
+      "src/time_periods.py": "20be4ebc7ceef4f734d161411042541894126f1c34dc5f0087d3f2ab27f6cc31",
+      "src/timezones.py": "92c0168fda1794d546c938386a9b78471ddf765a415daefb4d2613cd682ef610"
+    },
+    "source_digest": "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373"
+  },
+  "subject": "wmata",
+  "peers": [
+    "sfmta"
+  ],
+  "method": {
+    "otp_window_sec": {
+      "early": -120,
+      "late": 420
+    },
+    "system_period_rule": "mean_of_daily_values",
+    "route_period_rule": "pooled_sufficient_statistics",
+    "excluded_when": [
+      "no system_metrics_daily row",
+      "row not 'complete'",
+      "metric null"
+    ],
+    "route_floors": {
+      "otp_min_observations": 1000,
+      "otp_min_delivered_trips": 300,
+      "ewt_min_observed_headways": 1000,
+      "ewt_min_coverage_ratio": 0.5,
+      "top_n": 5
+    },
+    "route_dominance_guard": {
+      "ewt_min_sec": 60.0,
+      "otp_pp": 10.0
+    },
+    "route_ewt_clamped_at_zero": true,
+    "material_shift": 0.05,
+    "service_pattern": {
+      "baseline_weeks": 4,
+      "trip_ratio_tolerance": 0.1,
+      "day_type_rule": "calendar weekday; holiday-type dates footnoted"
+    },
+    "notes_revision": 2,
+    "ewt_gate_sec": {
+      "high_freq": 900,
+      "medium_freq": 1200
+    },
+    "ewt_max_headway_sec": 7200,
+    "outlier_rule": {
+      "mad_multiplier": 3.0,
+      "mad_to_sd": 1.4826
+    },
+    "sources": {
+      "system": "system_metrics_daily",
+      "routes": "route_metrics_daily_overlay",
+      "route_names": "routes (is_current)",
+      "feed_versions": "gtfs_snapshots + calendar / calendar_dates"
+    }
+  },
+  "agencies": {
+    "wmata": {
+      "agency": "wmata",
+      "display_name": "WMATA Metrobus",
+      "timezone": "America/New_York",
+      "polling": {
+        "trip_updates_sec": 30,
+        "vehicle_positions_sec": 60
+      },
+      "completeness_threshold": 0.8,
+      "completeness": {
+        "coverage_threshold": 0.8,
+        "coverage_target": 0.8,
+        "cadence_ceiling": 1.0,
+        "feed_gap_max_minutes": 90,
+        "service_start_hour": 5,
+        "service_end_hour": 24,
+        "gap_rule_since": "2026-11-26"
+      },
+      "n_days": 30,
+      "n_days_complete": 30,
+      "metrics": {
+        "otp": {
+          "mean": 67.88195931626441,
+          "median": 68.34528033019049,
+          "min": {
+            "value": 61.70513536308668,
+            "date": "2026-11-27"
+          },
+          "max": {
+            "value": 70.20832420911253,
+            "date": "2026-11-29"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-25",
+              "value": 64.69208761315134,
+              "issue": null
+            },
+            {
+              "date": "2026-11-26",
+              "value": 63.12783939493921,
+              "issue": null
+            },
+            {
+              "date": "2026-11-27",
+              "value": 61.70513536308668,
+              "issue": null
+            }
+          ]
+        },
+        "service_delivered": {
+          "mean": 0.9484288384373272,
+          "median": 0.9497178823897809,
+          "min": {
+            "value": 0.8951660735468565,
+            "date": "2026-11-27"
+          },
+          "max": {
+            "value": 0.9766622213755001,
+            "date": "2026-11-11"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-27",
+              "value": 0.8951660735468565,
+              "issue": null
+            }
+          ]
+        },
+        "ewt": {
+          "mean": 134.27846557234787,
+          "median": 137.14054153443212,
+          "min": {
+            "value": 98.1977232042106,
+            "date": "2026-11-15"
+          },
+          "max": {
+            "value": 200.0783723086327,
+            "date": "2026-11-27"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-27",
+              "value": 200.0783723086327,
+              "issue": null
+            }
+          ]
+        },
+        "swt": {
+          "mean": 441.57630808327406,
+          "median": 427.9394333002301,
+          "min": {
+            "value": 427.91401099863526,
+            "date": "2026-11-02"
+          },
+          "max": {
+            "value": 465.17236077625944,
+            "date": "2026-11-28"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": []
+        },
+        "bunching": {
+          "mean": 0.03457576158209376,
+          "median": 0.03442056932345702,
+          "min": {
+            "value": 0.022626898178958195,
+            "date": "2026-11-28"
+          },
+          "max": {
+            "value": 0.04517667099157042,
+            "date": "2026-11-19"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": []
+        }
+      },
+      "robustness": {
+        "otp": {
+          "mean": 67.88195931626441,
+          "median_day": 68.34528033019049,
+          "flagged_dates": [
+            "2026-11-25",
+            "2026-11-26",
+            "2026-11-27"
+          ],
+          "mean_excluding_flagged": 68.40495248580575,
+          "routes_under_investigation": [
+            "C85",
+            "P16"
+          ],
+          "mean_excluding_routes": 67.95912328735034,
+          "moved": false,
+          "issues": []
+        },
+        "service_delivered": {
+          "mean": 0.9484288384373272,
+          "median_day": 0.9497178823897809,
+          "flagged_dates": [
+            "2026-11-27"
+          ],
+          "mean_excluding_flagged": 0.9502654855025159,
+          "routes_under_investigation": [
+            "C85",
+            "P16"
+          ],
+          "mean_excluding_routes": 0.948357138298572,
+          "moved": false,
+          "issues": []
+        },
+        "ewt": {
+          "mean": 134.27846557234787,
+          "median_day": 137.14054153443212,
+          "flagged_dates": [
+            "2026-11-27"
+          ],
+          "mean_excluding_flagged": 132.00950327109666,
+          "routes_under_investigation": [
+            "C85",
+            "P16"
+          ],
+          "mean_excluding_routes": 134.26733333333334,
+          "moved": false,
+          "issues": []
+        },
+        "bunching": {
+          "mean": 0.03457576158209376,
+          "median_day": 0.03442056932345702,
+          "flagged_dates": [],
+          "mean_excluding_flagged": null,
+          "routes_under_investigation": [
+            "C85",
+            "P16"
+          ],
+          "mean_excluding_routes": 0.03451666666666667,
+          "moved": false,
+          "issues": []
+        }
+      },
+      "day_types": {
+        "weekday": {
+          "otp": {
+            "mean": 67.26541392895417,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "service_delivered": {
+            "mean": 0.9482769892612888,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "ewt": {
+            "mean": 134.5748138909746,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "swt": {
+            "mean": 431.4717953374136,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "bunching": {
+            "mean": 0.03759151795435358,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "holiday_type_dates": [
+            "2026-11-11",
+            "2026-11-26"
+          ],
+          "excluding_holiday_type": {
+            "otp": {
+              "mean": 67.54867141597236,
+              "n_days_included": 19
+            },
+            "service_delivered": {
+              "mean": 0.9474512249896082,
+              "n_days_included": 19
+            },
+            "ewt": {
+              "mean": 134.762827370806,
+              "n_days_included": 19
+            },
+            "swt": {
+              "mean": 427.92830987598717,
+              "n_days_included": 19
+            },
+            "bunching": {
+              "mean": 0.03849768515210657,
+              "n_days_included": 19
+            }
+          }
+        },
+        "saturday": {
+          "otp": {
+            "mean": 68.7755648156946,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "service_delivered": {
+            "mean": 0.9474696940542621,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "ewt": {
+            "mean": 143.60343230262617,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "swt": {
+            "mean": 465.17236077625944,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "bunching": {
+            "mean": 0.029567455036538744,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "holiday_type_dates": [],
+          "excluding_holiday_type": null
+        },
+        "sunday": {
+          "otp": {
+            "mean": 69.75656554342329,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "service_delivered": {
+            "mean": 0.9498339204831405,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "ewt": {
+            "mean": 125.57382924989292,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "swt": {
+            "mean": 465.13841946149967,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "bunching": {
+            "mean": 0.025916230055046507,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "holiday_type_dates": [],
+          "excluding_holiday_type": null
+        }
+      },
+      "daily": [
+        {
+          "date": "2026-11-01",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.9833333333333333,
+          "otp": 69.06490327784499,
+          "service_delivered": 0.9465525918470056,
+          "ewt": 140.41102504682004,
+          "swt": 465.1384194614997,
+          "bunching": 0.029737117279081286
+        },
+        {
+          "date": "2026-11-02",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.93231577630426,
+          "service_delivered": 0.9547139045360213,
+          "ewt": 103.32407309938287,
+          "swt": 427.91401099863526,
+          "bunching": 0.03253718437542183
+        },
+        {
+          "date": "2026-11-03",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.4507328116157,
+          "service_delivered": 0.9605692262081234,
+          "ewt": 106.61994925269164,
+          "swt": 427.91401099863526,
+          "bunching": 0.033375340382540766
+        },
+        {
+          "date": "2026-11-04",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.70923975129917,
+          "service_delivered": 0.9578411104548139,
+          "ewt": 142.4394179278247,
+          "swt": 427.9202681911579,
+          "bunching": 0.04385674354817152
+        },
+        {
+          "date": "2026-11-05",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.70046967471754,
+          "service_delivered": 0.9573886714422863,
+          "ewt": 119.30863473819159,
+          "swt": 427.9202681911579,
+          "bunching": 0.0395777600203824
+        },
+        {
+          "date": "2026-11-06",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.24470588235295,
+          "service_delivered": 0.9434143458668833,
+          "ewt": 137.17053226063473,
+          "swt": 427.96467931488445,
+          "bunching": 0.042435884593249935
+        },
+        {
+          "date": "2026-11-07",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.34567614775283,
+          "service_delivered": 0.9543967673657879,
+          "ewt": 150.27809664341748,
+          "swt": 465.17236077625944,
+          "bunching": 0.033056299473273314
+        },
+        {
+          "date": "2026-11-08",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.8045116972509,
+          "service_delivered": 0.9607448414695521,
+          "ewt": 107.22415778508406,
+          "swt": 465.1384194614997,
+          "bunching": 0.024767312639074897
+        },
+        {
+          "date": "2026-11-09",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.6576405715985,
+          "service_delivered": 0.960785761760579,
+          "ewt": 116.50701036816145,
+          "swt": 427.9202681911579,
+          "bunching": 0.03856814929358318
+        },
+        {
+          "date": "2026-11-10",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.1458293013354,
+          "service_delivered": 0.9667675947123551,
+          "ewt": 123.02143567774863,
+          "swt": 427.9202681911579,
+          "bunching": 0.04322492498928418
+        },
+        {
+          "date": "2026-11-11",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 66.02109620962344,
+          "service_delivered": 0.9766622213755001,
+          "ewt": 110.06655382163922,
+          "swt": 465.1313949804294,
+          "bunching": 0.03349965389940009
+        },
+        {
+          "date": "2026-11-12",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.04964036164314,
+          "service_delivered": 0.9646998006055683,
+          "ewt": 121.211275734158,
+          "swt": 427.9202681911579,
+          "bunching": 0.04042771011441841
+        },
+        {
+          "date": "2026-11-13",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.19797336823423,
+          "service_delivered": 0.951392479869986,
+          "ewt": 132.2903507779717,
+          "swt": 427.96467931488445,
+          "bunching": 0.03558483316916895
+        },
+        {
+          "date": "2026-11-14",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.7471955779548,
+          "service_delivered": 0.9645949586299788,
+          "ewt": 112.60573285839723,
+          "swt": 465.17236077625944,
+          "bunching": 0.028859096537985247
+        },
+        {
+          "date": "2026-11-15",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.74771746029532,
+          "service_delivered": 0.9662808253648717,
+          "ewt": 98.1977232042106,
+          "swt": 465.1384194614997,
+          "bunching": 0.02454710075523647
+        },
+        {
+          "date": "2026-11-16",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.34488451262814,
+          "service_delivered": 0.9587179676537921,
+          "ewt": 118.11245473965505,
+          "swt": 427.9202681911579,
+          "bunching": 0.03794439226938463
+        },
+        {
+          "date": "2026-11-17",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.15658399311782,
+          "service_delivered": 0.9639613027102872,
+          "ewt": 124.781859412514,
+          "swt": 427.9202681911579,
+          "bunching": 0.0449186745888586
+        },
+        {
+          "date": "2026-11-18",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 66.65094154184848,
+          "service_delivered": 0.9467660956881275,
+          "ewt": 139.62365739803613,
+          "swt": 427.9202681911579,
+          "bunching": 0.044042752863475906
+        },
+        {
+          "date": "2026-11-19",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.16261546675263,
+          "service_delivered": 0.9315412451074514,
+          "ewt": 153.3147228853586,
+          "swt": 427.9202681911579,
+          "bunching": 0.04517667099157042
+        },
+        {
+          "date": "2026-11-20",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.37114458448612,
+          "service_delivered": 0.9228780379700081,
+          "ewt": 177.0538289017647,
+          "swt": 427.96467931488445,
+          "bunching": 0.043500621178140984
+        },
+        {
+          "date": "2026-11-21",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.73864971691059,
+          "service_delivered": 0.9327496632672696,
+          "ewt": 173.60278346842972,
+          "swt": 465.17236077625944,
+          "bunching": 0.03372752595593821
+        },
+        {
+          "date": "2026-11-22",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.9573710726127,
+          "service_delivered": 0.9433316557624559,
+          "ewt": 138.2416531813613,
+          "swt": 465.1384194614997,
+          "bunching": 0.02765617272482252
+        },
+        {
+          "date": "2026-11-23",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.7194384318168,
+          "service_delivered": 0.9343475371095192,
+          "ewt": 144.8453983827692,
+          "swt": 427.9202681911579,
+          "bunching": 0.03689184653849744
+        },
+        {
+          "date": "2026-11-24",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 67.79772492862375,
+          "service_delivered": 0.9409201683775201,
+          "ewt": 137.1105508082295,
+          "swt": 427.9202681911579,
+          "bunching": 0.03511361269097584
+        },
+        {
+          "date": "2026-11-25",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 64.69208761315134,
+          "service_delivered": 0.948043284909576,
+          "ewt": 124.92343903156359,
+          "swt": 427.91401099863526,
+          "bunching": 0.028580646422775354
+        },
+        {
+          "date": "2026-11-26",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 63.12783939493921,
+          "service_delivered": 0.9355812783090085,
+          "ewt": 155.5108178435134,
+          "swt": 465.1384194614997,
+          "bunching": 0.02446620525200031
+        },
+        {
+          "date": "2026-11-27",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 61.70513536308668,
+          "service_delivered": 0.8951660735468565,
+          "ewt": 200.0783723086327,
+          "swt": 427.9585984093023,
+          "bunching": 0.029706753672665124
+        },
+        {
+          "date": "2026-11-28",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 69.27073782016015,
+          "service_delivered": 0.9381373869540119,
+          "ewt": 137.92711624026026,
+          "swt": 465.17236077625944,
+          "bunching": 0.022626898178958195
+        },
+        {
+          "date": "2026-11-29",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 70.20832420911253,
+          "service_delivered": 0.9322596879718168,
+          "ewt": 143.79458703198867,
+          "swt": 465.1384194614997,
+          "bunching": 0.022873446877017367
+        },
+        {
+          "date": "2026-11-30",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 1.0,
+          "otp": 68.73565296886224,
+          "service_delivered": 0.9416586662728011,
+          "ewt": 138.7567563400254,
+          "swt": 427.9202681911579,
+          "bunching": 0.03599151618745933
+        }
+      ],
+      "pooled_crosscheck": {
+        "pooled": {
+          "otp": 67.87512470512867,
+          "service_delivered": 0.9482911510832337,
+          "ewt": 134.34,
+          "swt": 439.99,
+          "bunching": 0.0353
+        },
+        "consistency": {
+          "dates_checked": 30,
+          "dates_matching": 30,
+          "mismatches": [],
+          "tolerance": {
+            "otp": 0.01,
+            "service_delivered": 0.0001,
+            "ewt": 0.1,
+            "swt": 0.1,
+            "bunching": 0.0001
+          }
+        }
+      },
+      "gtfs_feed_versions": [
+        {
+          "snapshot_id": 22,
+          "feed_version": "S1000251",
+          "loaded_at_utc": "2026-11-24T18:17:19",
+          "reasons": [
+            "covers"
+          ],
+          "dates": [
+            "2026-11-01",
+            "2026-11-02",
+            "2026-11-03",
+            "2026-11-04",
+            "2026-11-05",
+            "2026-11-06",
+            "2026-11-07",
+            "2026-11-08",
+            "2026-11-09",
+            "2026-11-10",
+            "2026-11-11",
+            "2026-11-12",
+            "2026-11-13",
+            "2026-11-14",
+            "2026-11-15",
+            "2026-11-16",
+            "2026-11-17",
+            "2026-11-18",
+            "2026-11-19",
+            "2026-11-20",
+            "2026-11-21",
+            "2026-11-22",
+            "2026-11-23",
+            "2026-11-24",
+            "2026-11-25",
+            "2026-11-26",
+            "2026-11-27",
+            "2026-11-28",
+            "2026-11-29",
+            "2026-11-30"
+          ],
+          "dates_computed_before_load": []
+        }
+      ],
+      "service_pattern_dates": [
+        {
+          "date": "2026-11-02",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "1"
+          ],
+          "usual_services": [
+            [
+              "10"
+            ]
+          ],
+          "scheduled_trips": 13492,
+          "comparison_trips": 13539.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.9965285471600561
+        },
+        {
+          "date": "2026-11-03",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "1"
+          ],
+          "usual_services": [
+            [
+              "10"
+            ]
+          ],
+          "scheduled_trips": 13492,
+          "comparison_trips": 13539.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.9965285471600561
+        },
+        {
+          "date": "2026-11-11",
+          "day_type": "weekday",
+          "kind": "reduced",
+          "holiday_type": true,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "2"
+          ],
+          "usual_services": [
+            [
+              "11"
+            ]
+          ],
+          "scheduled_trips": 10498,
+          "comparison_trips": 13541.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.7752750904659922
+        },
+        {
+          "date": "2026-11-25",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "1"
+          ],
+          "usual_services": [
+            [
+              "11"
+            ]
+          ],
+          "scheduled_trips": 13492,
+          "comparison_trips": 13514.5,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.9983351215361279
+        },
+        {
+          "date": "2026-11-26",
+          "day_type": "weekday",
+          "kind": "other_day_type",
+          "holiday_type": true,
+          "detail": null,
+          "runs_as": "sunday",
+          "active_services": [
+            "3"
+          ],
+          "usual_services": [
+            [
+              "10"
+            ]
+          ],
+          "scheduled_trips": 9935,
+          "comparison_trips": 13516.5,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.735027558909481
+        },
+        {
+          "date": "2026-11-27",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "5"
+          ],
+          "usual_services": [
+            [
+              "7"
+            ]
+          ],
+          "scheduled_trips": 13488,
+          "comparison_trips": 13516.5,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.9978914659860171
+        }
+      ],
+      "known_issues": [],
+      "dominated_routes": [
+        {
+          "route_id": "C85",
+          "metrics": [
+            "ewt"
+          ],
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": null
+        },
+        {
+          "route_id": "P16",
+          "metrics": [
+            "ewt"
+          ],
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": "2026-11-06"
+        }
+      ],
+      "ewt_method": {
+        "rule_since_utc": "2026-11-26T06:00:00",
+        "status": "capped",
+        "n_dates": 30,
+        "capped_dates": [
+          "2026-11-01",
+          "2026-11-02",
+          "2026-11-03",
+          "2026-11-04",
+          "2026-11-05",
+          "2026-11-06",
+          "2026-11-07",
+          "2026-11-08",
+          "2026-11-09",
+          "2026-11-10",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-13",
+          "2026-11-14",
+          "2026-11-15",
+          "2026-11-16",
+          "2026-11-17",
+          "2026-11-18",
+          "2026-11-19",
+          "2026-11-20",
+          "2026-11-21",
+          "2026-11-22",
+          "2026-11-23",
+          "2026-11-24",
+          "2026-11-25",
+          "2026-11-26",
+          "2026-11-27",
+          "2026-11-28",
+          "2026-11-29",
+          "2026-11-30"
+        ],
+        "old_method_dates": [],
+        "means_by_method": {
+          "capped": {
+            "n_days": 30,
+            "mean": 134.27846557234787
+          },
+          "old": {
+            "n_days": 0,
+            "mean": null
+          }
+        }
+      },
+      "ewt_scope": {
+        "default_gate_sec": 900,
+        "tiers": {
+          "medium_freq": {
+            "gate_sec": 1200,
+            "n_routes": 19
+          }
+        }
+      },
+      "aggregates_computed_at_utc": {
+        "min": "2026-11-26T15:14:18",
+        "max": "2026-12-02T07:34:29"
+      },
+      "routes": {
+        "n_routes_with_data": 126,
+        "frequent_designation_source": "config/frequent_routes.yaml",
+        "rankings": {
+          "frequent": {
+            "metric": "ewt",
+            "direction": "lower_is_better",
+            "floor": {
+              "min_observed_headways": 1000,
+              "min_coverage_ratio": 0.5
+            },
+            "n_designated": 43,
+            "n_ranked": 43,
+            "below_floor": [],
+            "dominated": [],
+            "no_data": [],
+            "best": [
+              {
+                "route_id": "A40",
+                "route_name": "A40",
+                "route_long_name": "Columbia Pike-National Landing",
+                "in_current_gtfs": true,
+                "value": 70.06,
+                "median_day": 63.18000000000001,
+                "otp_pct": 82.87,
+                "otp_n": 64670,
+                "service_delivered_ratio": 0.9697,
+                "delivered_trips": 6282,
+                "scheduled_trips": 6478,
+                "ewt_seconds": 70.06,
+                "ewt_seconds_unclamped": 70.06,
+                "ewt_n_observed": 137776,
+                "ewt_coverage_ratio": 0.9303,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "A58",
+                "route_name": "A58",
+                "route_long_name": "Wilson Blvd-Farragut Sq",
+                "in_current_gtfs": true,
+                "value": 80.84,
+                "median_day": 79.83000000000001,
+                "otp_pct": 75.23,
+                "otp_n": 74250,
+                "service_delivered_ratio": 0.9783,
+                "delivered_trips": 4152,
+                "scheduled_trips": 4244,
+                "ewt_seconds": 80.84,
+                "ewt_seconds_unclamped": 80.84,
+                "ewt_n_observed": 109124,
+                "ewt_coverage_ratio": 0.9506,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "D6X",
+                "route_name": "D6X",
+                "route_long_name": "16 St Limited",
+                "in_current_gtfs": true,
+                "value": 91.64,
+                "median_day": 90.155,
+                "otp_pct": 74.68,
+                "otp_n": 56052,
+                "service_delivered_ratio": 0.958,
+                "delivered_trips": 5422,
+                "scheduled_trips": 5660,
+                "ewt_seconds": 91.64,
+                "ewt_seconds_unclamped": 91.64,
+                "ewt_n_observed": 117916,
+                "ewt_coverage_ratio": 0.9132,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "C41",
+                "route_name": "C41",
+                "route_long_name": "Bladensburg Rd",
+                "in_current_gtfs": true,
+                "value": 91.7,
+                "median_day": 86.555,
+                "otp_pct": 64.85,
+                "otp_n": 103981,
+                "service_delivered_ratio": 0.9919,
+                "delivered_trips": 6477,
+                "scheduled_trips": 6530,
+                "ewt_seconds": 91.7,
+                "ewt_seconds_unclamped": 91.7,
+                "ewt_n_observed": 159075,
+                "ewt_coverage_ratio": 0.9636,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "A1X",
+                "route_name": "A1X",
+                "route_long_name": "Pentagon City-Braddock Rd",
+                "in_current_gtfs": true,
+                "value": 93.86,
+                "median_day": 74.85,
+                "otp_pct": 72.76,
+                "otp_n": 24891,
+                "service_delivered_ratio": 0.9708,
+                "delivered_trips": 3929,
+                "scheduled_trips": 4047,
+                "ewt_seconds": 93.86,
+                "ewt_seconds_unclamped": 93.86,
+                "ewt_n_observed": 43671,
+                "ewt_coverage_ratio": 0.9063,
+                "days_with_data": 30
+              }
+            ],
+            "worst": [
+              {
+                "route_id": "C75",
+                "route_name": "C75",
+                "route_long_name": "Takoma-Georgia Av",
+                "in_current_gtfs": true,
+                "value": 194.64,
+                "median_day": 165.27499999999998,
+                "otp_pct": 72.66,
+                "otp_n": 27617,
+                "service_delivered_ratio": 0.8774,
+                "delivered_trips": 3085,
+                "scheduled_trips": 3516,
+                "ewt_seconds": 194.64,
+                "ewt_seconds_unclamped": 194.64,
+                "ewt_n_observed": 59573,
+                "ewt_coverage_ratio": 0.8335,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "D20",
+                "route_name": "D20",
+                "route_long_name": "H St",
+                "in_current_gtfs": true,
+                "value": 190.97,
+                "median_day": 174.755,
+                "otp_pct": 68.54,
+                "otp_n": 77975,
+                "service_delivered_ratio": 0.8834,
+                "delivered_trips": 6134,
+                "scheduled_trips": 6944,
+                "ewt_seconds": 190.97,
+                "ewt_seconds_unclamped": 190.97,
+                "ewt_n_observed": 113626,
+                "ewt_coverage_ratio": 0.829,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "D36",
+                "route_name": "D36",
+                "route_long_name": "K St-Ivy City",
+                "in_current_gtfs": true,
+                "value": 186.13,
+                "median_day": 202.54500000000002,
+                "otp_pct": 60.22,
+                "otp_n": 48543,
+                "service_delivered_ratio": 0.9498,
+                "delivered_trips": 3084,
+                "scheduled_trips": 3247,
+                "ewt_seconds": 186.13,
+                "ewt_seconds_unclamped": 186.13,
+                "ewt_n_observed": 65975,
+                "ewt_coverage_ratio": 0.9105,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "P41",
+                "route_name": "P41",
+                "route_long_name": "Landover Rd",
+                "in_current_gtfs": true,
+                "value": 181.33,
+                "median_day": 162.64999999999998,
+                "otp_pct": 70.96,
+                "otp_n": 34383,
+                "service_delivered_ratio": 0.9044,
+                "delivered_trips": 3009,
+                "scheduled_trips": 3327,
+                "ewt_seconds": 181.33,
+                "ewt_seconds_unclamped": 181.33,
+                "ewt_n_observed": 78702,
+                "ewt_coverage_ratio": 0.8721,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "D10",
+                "route_name": "D10",
+                "route_long_name": "Pennsylvania Av",
+                "in_current_gtfs": true,
+                "value": 174.18,
+                "median_day": 141.55,
+                "otp_pct": 61.92,
+                "otp_n": 77892,
+                "service_delivered_ratio": 0.9354,
+                "delivered_trips": 4318,
+                "scheduled_trips": 4616,
+                "ewt_seconds": 174.18,
+                "ewt_seconds_unclamped": 174.18,
+                "ewt_n_observed": 149837,
+                "ewt_coverage_ratio": 0.8928,
+                "days_with_data": 30
+              }
+            ]
+          },
+          "non_frequent": {
+            "metric": "otp",
+            "direction": "higher_is_better",
+            "floor": {
+              "min_otp_observations": 1000,
+              "min_delivered_trips": 300
+            },
+            "n_ranked": 80,
+            "below_floor": [
+              "F19",
+              "F29",
+              "F83"
+            ],
+            "dominated": [],
+            "best": [
+              {
+                "route_id": "F44",
+                "route_name": "F44",
+                "route_long_name": "Columbia Pike-Pentagon",
+                "in_current_gtfs": true,
+                "value": 79.96,
+                "median_day": 80.24,
+                "otp_pct": 79.96,
+                "otp_n": 36076,
+                "service_delivered_ratio": 0.9733,
+                "delivered_trips": 1930,
+                "scheduled_trips": 1983,
+                "ewt_seconds": null,
+                "ewt_seconds_unclamped": null,
+                "ewt_n_observed": 0,
+                "ewt_coverage_ratio": null,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "A25",
+                "route_name": "A25",
+                "route_long_name": "Pentagon-S Fairlington-Landmark",
+                "in_current_gtfs": true,
+                "value": 79.94,
+                "median_day": 79.83,
+                "otp_pct": 79.94,
+                "otp_n": 4247,
+                "service_delivered_ratio": 0.9657,
+                "delivered_trips": 422,
+                "scheduled_trips": 437,
+                "ewt_seconds": 73.43,
+                "ewt_seconds_unclamped": 73.43,
+                "ewt_n_observed": 8645,
+                "ewt_coverage_ratio": 0.9229,
+                "days_with_data": 19
+              },
+              {
+                "route_id": "P33",
+                "route_name": "P33",
+                "route_long_name": "Queens Chapel Rd",
+                "in_current_gtfs": true,
+                "value": 79.63,
+                "median_day": 79.995,
+                "otp_pct": 79.63,
+                "otp_n": 25588,
+                "service_delivered_ratio": 0.9159,
+                "delivered_trips": 2210,
+                "scheduled_trips": 2413,
+                "ewt_seconds": null,
+                "ewt_seconds_unclamped": null,
+                "ewt_n_observed": 0,
+                "ewt_coverage_ratio": null,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "A27",
+                "route_name": "A27",
+                "route_long_name": "Pentagon-Shirlington-Van Dorn St",
+                "in_current_gtfs": true,
+                "value": 79.1,
+                "median_day": 79.355,
+                "otp_pct": 79.1,
+                "otp_n": 38375,
+                "service_delivered_ratio": 0.9746,
+                "delivered_trips": 3227,
+                "scheduled_trips": 3311,
+                "ewt_seconds": 94.56,
+                "ewt_seconds_unclamped": 94.56,
+                "ewt_n_observed": 21706,
+                "ewt_coverage_ratio": 0.9198,
+                "days_with_data": 30
+              },
+              {
+                "route_id": "F62",
+                "route_name": "F62",
+                "route_long_name": "Rosslyn-Arlington Blvd-Dunn Lori",
+                "in_current_gtfs": true,
+                "value": 78.75,
+                "median_day": 79.3,
+                "otp_pct": 78.75,
+                "otp_n": 35757,
+                "service_delivered_ratio": 0.9659,
+                "delivered_trips": 2009,
+                "scheduled_trips": 2080,
+                "ewt_seconds": null,
+                "ewt_seconds_unclamped": null,
+                "ewt_n_observed": 0,
+                "ewt_coverage_ratio": null,
+                "days_with_data": 30
+              }
+            ],
+            "worst": [
+              {
+                "route_id": "A90",
+                "route_name": "A90",
+                "route_long_name": "Pentagon-Mark Center",
+                "in_current_gtfs": true,
+                "value": 46.52,
+                "median_day": 47.02,
+                "otp_pct": 46.52,
+                "otp_n": 2719,
+                "service_delivered_ratio": 0.947,
+                "delivered_trips": 2285,
+                "scheduled_trips": 2413,
+                "ewt_seconds": 81.63,
+                "ewt_seconds_unclamped": 81.63,
+                "ewt_n_observed": 3219,
+                "ewt_coverage_ratio": 0.5647,
+                "days_with_data": 19
+              },
+              {
+                "route_id": "P15",
+                "route_name": "P15",
+                "route_long_name": "Riggs Rd-Adelphi",
+                "in_current_gtfs": true,
+                "value": 53.01,
+                "median_day": 53.49,
+                "otp_pct": 53.01,
+                "otp_n": 8525,
+                "service_delivered_ratio": 0.9495,
+                "delivered_trips": 451,
+                "scheduled_trips": 475,
+                "ewt_seconds": null,
+                "ewt_seconds_unclamped": null,
+                "ewt_n_observed": 0,
+                "ewt_coverage_ratio": null,
+                "days_with_data": 19
+              },
+              {
+                "route_id": "A29",
+                "route_name": "A29",
+                "route_long_name": "Metro Ctr-Alexandria W",
+                "in_current_gtfs": true,
+                "value": 58.53,
+                "median_day": 60.0,
+                "otp_pct": 58.53,
+                "otp_n": 4061,
+                "service_delivered_ratio": 0.9567,
+                "delivered_trips": 309,
+                "scheduled_trips": 323,
+                "ewt_seconds": null,
+                "ewt_seconds_unclamped": null,
+                "ewt_n_observed": 0,
+                "ewt_coverage_ratio": null,
+                "days_with_data": 19
+              },
+              {
+                "route_id": "D82",
+                "route_name": "D82",
+                "route_long_name": "Wisconsin Av-Foggy Bottom",
+                "in_current_gtfs": true,
+                "value": 59.06,
+                "median_day": 60.23,
+                "otp_pct": 59.06,
+                "otp_n": 12814,
+                "service_delivered_ratio": 0.9375,
+                "delivered_trips": 855,
+                "scheduled_trips": 912,
+                "ewt_seconds": 184.79,
+                "ewt_seconds_unclamped": 184.79,
+                "ewt_n_observed": 12869,
+                "ewt_coverage_ratio": 0.8865,
+                "days_with_data": 19
+              },
+              {
+                "route_id": "F81",
+                "route_name": "F81",
+                "route_long_name": "Burke Centre Exp",
+                "in_current_gtfs": true,
+                "value": 59.56,
+                "median_day": 62.14,
+                "otp_pct": 59.56,
+                "otp_n": 5967,
+                "service_delivered_ratio": 0.9439,
+                "delivered_trips": 505,
+                "scheduled_trips": 535,
+                "ewt_seconds": 160.04,
+                "ewt_seconds_unclamped": 160.04,
+                "ewt_n_observed": 6345,
+                "ewt_coverage_ratio": 0.9382,
+                "days_with_data": 19
+              }
+            ]
+          }
+        }
+      }
+    },
+    "sfmta": {
+      "agency": "sfmta",
+      "display_name": "SFMTA (Muni)",
+      "timezone": "America/Los_Angeles",
+      "polling": {
+        "trip_updates_sec": 120,
+        "vehicle_positions_sec": 180
+      },
+      "completeness_threshold": 0.5333333333333333,
+      "completeness": {
+        "coverage_threshold": 0.5333333333333333,
+        "coverage_target": 0.8,
+        "cadence_ceiling": 0.6666666666666666,
+        "feed_gap_max_minutes": 90,
+        "service_start_hour": 5,
+        "service_end_hour": 24,
+        "gap_rule_since": "2026-11-26"
+      },
+      "n_days": 30,
+      "n_days_complete": 30,
+      "metrics": {
+        "otp": {
+          "mean": 65.21141778206649,
+          "median": 66.16286747361738,
+          "min": {
+            "value": 56.25139789756207,
+            "date": "2026-11-26"
+          },
+          "max": {
+            "value": 68.69153201312113,
+            "date": "2026-11-21"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-26",
+              "value": 56.25139789756207,
+              "issue": null
+            },
+            {
+              "date": "2026-11-27",
+              "value": 59.24896934934576,
+              "issue": null
+            }
+          ]
+        },
+        "service_delivered": {
+          "mean": 0.9360637452997477,
+          "median": 0.9389369331364691,
+          "min": {
+            "value": 0.8956971103142797,
+            "date": "2026-11-30"
+          },
+          "max": {
+            "value": 0.9587639738451803,
+            "date": "2026-11-17"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-13",
+              "value": 0.8980172959291288,
+              "issue": null
+            },
+            {
+              "date": "2026-11-30",
+              "value": 0.8956971103142797,
+              "issue": null
+            }
+          ]
+        },
+        "ewt": {
+          "mean": 83.27361263905897,
+          "median": 79.81514541634101,
+          "min": {
+            "value": 53.051513559582816,
+            "date": "2026-11-29"
+          },
+          "max": {
+            "value": 133.1184825192948,
+            "date": "2026-11-13"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-13",
+              "value": 133.1184825192948,
+              "issue": null
+            }
+          ]
+        },
+        "swt": {
+          "mean": 331.03877028833745,
+          "median": 329.44949801258326,
+          "min": {
+            "value": 329.4042353867177,
+            "date": "2026-11-11"
+          },
+          "max": {
+            "value": 334.2399461527786,
+            "date": "2026-11-29"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": []
+        },
+        "bunching": {
+          "mean": 0.05273657202351957,
+          "median": 0.053619433377295134,
+          "min": {
+            "value": 0.029348112307034,
+            "date": "2026-11-15"
+          },
+          "max": {
+            "value": 0.07716718564468278,
+            "date": "2026-11-20"
+          },
+          "n_days": 30,
+          "n_days_included": 30,
+          "coverage": 1.0,
+          "excluded": [],
+          "flagged_days": [
+            {
+              "date": "2026-11-26",
+              "value": 0.03383811501220984,
+              "issue": null
+            }
+          ]
+        }
+      },
+      "robustness": {
+        "otp": {
+          "mean": 65.21141778206649,
+          "median_day": 66.16286747361738,
+          "flagged_dates": [
+            "2026-11-26",
+            "2026-11-27"
+          ],
+          "mean_excluding_flagged": 65.74436307911026,
+          "routes_under_investigation": [
+            "8BX",
+            "TBUS"
+          ],
+          "mean_excluding_routes": 65.31973680722064,
+          "moved": false,
+          "issues": []
+        },
+        "service_delivered": {
+          "mean": 0.9360637452997477,
+          "median_day": 0.9389369331364691,
+          "flagged_dates": [
+            "2026-11-13",
+            "2026-11-30"
+          ],
+          "mean_excluding_flagged": 0.9388642125981793,
+          "routes_under_investigation": [
+            "8BX",
+            "TBUS"
+          ],
+          "mean_excluding_routes": 0.9359574273397852,
+          "moved": false,
+          "issues": []
+        },
+        "ewt": {
+          "mean": 83.27361263905897,
+          "median_day": 79.81514541634101,
+          "flagged_dates": [
+            "2026-11-13"
+          ],
+          "mean_excluding_flagged": 81.55482402249912,
+          "routes_under_investigation": [
+            "8BX",
+            "TBUS"
+          ],
+          "mean_excluding_routes": 82.20533333333333,
+          "moved": false,
+          "issues": []
+        },
+        "bunching": {
+          "mean": 0.05273657202351957,
+          "median_day": 0.053619433377295134,
+          "flagged_dates": [
+            "2026-11-26"
+          ],
+          "mean_excluding_flagged": 0.05338824295494405,
+          "routes_under_investigation": [
+            "8BX",
+            "TBUS"
+          ],
+          "mean_excluding_routes": 0.05252333333333333,
+          "moved": false,
+          "issues": []
+        }
+      },
+      "day_types": {
+        "weekday": {
+          "otp": {
+            "mean": 65.09298110209018,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "service_delivered": {
+            "mean": 0.9357703978897601,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "ewt": {
+            "mean": 88.72017792655092,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "swt": {
+            "mean": 329.66683777500555,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "bunching": {
+            "mean": 0.05950794643931663,
+            "n_days_included": 21,
+            "n_days": 21
+          },
+          "holiday_type_dates": [
+            "2026-11-26"
+          ],
+          "excluding_holiday_type": {
+            "otp": {
+              "mean": 65.53506026231659,
+              "n_days_included": 20
+            },
+            "service_delivered": {
+              "mean": 0.9359045481111785,
+              "n_days_included": 20
+            },
+            "ewt": {
+              "mean": 90.0973841954805,
+              "n_days_included": 20
+            },
+            "swt": {
+              "mean": 329.4381823561169,
+              "n_days_included": 20
+            },
+            "bunching": {
+              "mean": 0.06079143801067197,
+              "n_days_included": 20
+            }
+          }
+        },
+        "saturday": {
+          "otp": {
+            "mean": 67.62605937101038,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "service_delivered": {
+            "mean": 0.9452359750667854,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "ewt": {
+            "mean": 70.94982622431162,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "swt": {
+            "mean": 334.2399461527786,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "bunching": {
+            "mean": 0.03975401906635413,
+            "n_days_included": 4,
+            "n_days": 4
+          },
+          "holiday_type_dates": [],
+          "excluding_holiday_type": null
+        },
+        "sunday": {
+          "otp": {
+            "mean": 63.777138566811935,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "service_delivered": {
+            "mean": 0.9299580206080652,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "ewt": {
+            "mean": 70.25706756339069,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "swt": {
+            "mean": 334.2399461527786,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "bunching": {
+            "mean": 0.034682841842904294,
+            "n_days_included": 5,
+            "n_days": 5
+          },
+          "holiday_type_dates": [],
+          "excluding_holiday_type": null
+        }
+      },
+      "daily": [
+        {
+          "date": "2026-11-01",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6473333333333333,
+          "otp": 65.94502085784576,
+          "service_delivered": 0.9028113471568503,
+          "ewt": 83.76105771209563,
+          "swt": 334.2399461527786,
+          "bunching": 0.036439715715547334
+        },
+        {
+          "date": "2026-11-02",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6444444444444445,
+          "otp": 66.33262923482503,
+          "service_delivered": 0.9419953596287703,
+          "ewt": 87.12458320791569,
+          "swt": 329.44949801258326,
+          "bunching": 0.06372586994950384
+        },
+        {
+          "date": "2026-11-03",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6409722222222223,
+          "otp": 66.8507210601533,
+          "service_delivered": 0.9371440624340857,
+          "ewt": 94.01867852854417,
+          "swt": 329.44949801258326,
+          "bunching": 0.06293212974596912
+        },
+        {
+          "date": "2026-11-04",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6423611111111112,
+          "otp": 63.57497874566739,
+          "service_delivered": 0.9360894326091542,
+          "ewt": 104.77137233457347,
+          "swt": 329.44949801258326,
+          "bunching": 0.07336937418275383
+        },
+        {
+          "date": "2026-11-05",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6381944444444444,
+          "otp": 67.0539736100721,
+          "service_delivered": 0.9506433241932082,
+          "ewt": 96.16675714643151,
+          "swt": 329.44949801258326,
+          "bunching": 0.06872897888973575
+        },
+        {
+          "date": "2026-11-06",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6402777777777777,
+          "otp": 66.86235711599157,
+          "service_delivered": 0.9392533220839485,
+          "ewt": 118.16892468916944,
+          "swt": 329.44949801258326,
+          "bunching": 0.0679825190883518
+        },
+        {
+          "date": "2026-11-07",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 0.64375,
+          "otp": 66.40777088726996,
+          "service_delivered": 0.9361404401475639,
+          "ewt": 91.95350948224802,
+          "swt": 334.2399461527786,
+          "bunching": 0.04676423412866605
+        },
+        {
+          "date": "2026-11-08",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6479166666666667,
+          "otp": 65.4350492787953,
+          "service_delivered": 0.9341050756901158,
+          "ewt": 78.5460959865382,
+          "swt": 334.2399461527786,
+          "bunching": 0.039602799825848155
+        },
+        {
+          "date": "2026-11-09",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6458333333333334,
+          "otp": 66.74817423056861,
+          "service_delivered": 0.953490824720523,
+          "ewt": 81.08419484614382,
+          "swt": 329.44949801258326,
+          "bunching": 0.05525005717100287
+        },
+        {
+          "date": "2026-11-10",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6458333333333334,
+          "otp": 67.1201410569566,
+          "service_delivered": 0.930816283484497,
+          "ewt": 75.67535509388705,
+          "swt": 329.44949801258326,
+          "bunching": 0.06426895363083249
+        },
+        {
+          "date": "2026-11-11",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.65625,
+          "otp": 67.60170145674917,
+          "service_delivered": 0.9492814877430262,
+          "ewt": 61.16738695659768,
+          "swt": 329.4042353867177,
+          "bunching": 0.04895277064983702
+        },
+        {
+          "date": "2026-11-12",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6506944444444445,
+          "otp": 66.7640376501136,
+          "service_delivered": 0.9473739717359206,
+          "ewt": 94.60839248158817,
+          "swt": 329.44949801258326,
+          "bunching": 0.06460054515820829
+        },
+        {
+          "date": "2026-11-13",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6479166666666667,
+          "otp": 65.22004776804725,
+          "service_delivered": 0.8980172959291288,
+          "ewt": 133.1184825192948,
+          "swt": 329.44949801258326,
+          "bunching": 0.059926966208909235
+        },
+        {
+          "date": "2026-11-14",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6652777777777777,
+          "otp": 68.3391515294953,
+          "service_delivered": 0.9544587202645973,
+          "ewt": 68.5509295016277,
+          "swt": 334.2399461527786,
+          "bunching": 0.04081848636195268
+        },
+        {
+          "date": "2026-11-15",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6652777777777777,
+          "otp": 63.92658819493578,
+          "service_delivered": 0.9367764915405165,
+          "ewt": 76.28543084455907,
+          "swt": 334.2399461527786,
+          "bunching": 0.029348112307034
+        },
+        {
+          "date": "2026-11-16",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6375,
+          "otp": 67.01921644570237,
+          "service_delivered": 0.9387260071714828,
+          "ewt": 83.4340147360283,
+          "swt": 329.44949801258326,
+          "bunching": 0.05690190856635597
+        },
+        {
+          "date": "2026-11-17",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6659722222222222,
+          "otp": 67.49927248035696,
+          "service_delivered": 0.9587639738451803,
+          "ewt": 74.78982697690526,
+          "swt": 329.44949801258326,
+          "bunching": 0.06234553915331927
+        },
+        {
+          "date": "2026-11-18",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6666666666666666,
+          "otp": 62.370395928577594,
+          "service_delivered": 0.9357730436616748,
+          "ewt": 108.039145837315,
+          "swt": 329.44949801258326,
+          "bunching": 0.07081837228496653
+        },
+        {
+          "date": "2026-11-19",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6659722222222222,
+          "otp": 65.09484193011647,
+          "service_delivered": 0.9519088799831259,
+          "ewt": 99.58746822932744,
+          "swt": 329.44949801258326,
+          "bunching": 0.06406606022518617
+        },
+        {
+          "date": "2026-11-20",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6659722222222222,
+          "otp": 65.99310571240972,
+          "service_delivered": 0.9391478591014554,
+          "ewt": 111.94924410578363,
+          "swt": 329.44949801258326,
+          "bunching": 0.07716718564468278
+        },
+        {
+          "date": "2026-11-21",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6659722222222222,
+          "otp": 68.69153201312113,
+          "service_delivered": 0.9465716829919858,
+          "ewt": 64.06694111985502,
+          "swt": 334.2399461527786,
+          "bunching": 0.037458435973106344
+        },
+        {
+          "date": "2026-11-22",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6652777777777777,
+          "otp": 61.13812617899811,
+          "service_delivered": 0.9327057626256201,
+          "ewt": 59.64123971417774,
+          "swt": 334.2399461527786,
+          "bunching": 0.03606448126069236
+        },
+        {
+          "date": "2026-11-23",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6645833333333333,
+          "otp": 65.49339097181812,
+          "service_delivered": 0.9469568892645815,
+          "ewt": 75.21971785384943,
+          "swt": 329.4042353867177,
+          "bunching": 0.0518018018018018
+        },
+        {
+          "date": "2026-11-24",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6652777777777777,
+          "otp": 63.504481633076004,
+          "service_delivered": 0.915469146238377,
+          "ewt": 77.20891576221351,
+          "swt": 329.4042353867177,
+          "bunching": 0.05198880958358739
+        },
+        {
+          "date": "2026-11-25",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6652777777777777,
+          "otp": 63.09639727361246,
+          "service_delivered": 0.9405114116652579,
+          "ewt": 73.07998560119631,
+          "swt": 329.4042353867177,
+          "bunching": 0.049173594338032915
+        },
+        {
+          "date": "2026-11-26",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6638888888888889,
+          "otp": 56.25139789756207,
+          "service_delivered": 0.9330873934613917,
+          "ewt": 61.17605254795916,
+          "swt": 334.2399461527786,
+          "bunching": 0.03383811501220984
+        },
+        {
+          "date": "2026-11-27",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6423611111111112,
+          "otp": 59.24896934934576,
+          "service_delivered": 0.9110312764158918,
+          "ewt": 82.97255703447513,
+          "swt": 329.4042353867177,
+          "bunching": 0.04455674924302016
+        },
+        {
+          "date": "2026-11-28",
+          "day_type": "saturday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6548611111111111,
+          "otp": 67.06578305415515,
+          "service_delivered": 0.9437730568629945,
+          "ewt": 59.22792479351574,
+          "swt": 334.2399461527786,
+          "bunching": 0.033974919801691456
+        },
+        {
+          "date": "2026-11-29",
+          "day_type": "sunday",
+          "data_quality": "complete",
+          "coverage_pct": 0.65625,
+          "otp": 62.44090832348472,
+          "service_delivered": 0.943391426027223,
+          "ewt": 53.051513559582816,
+          "swt": 334.2399461527786,
+          "bunching": 0.03195910010539961
+        },
+        {
+          "date": "2026-11-30",
+          "day_type": "weekday",
+          "data_quality": "complete",
+          "coverage_pct": 0.6555555555555556,
+          "otp": 67.25237159217161,
+          "service_delivered": 0.8956971103142797,
+          "ewt": 69.76267996837026,
+          "swt": 329.44949801258326,
+          "bunching": 0.05727057469738211
+        }
+      ],
+      "pooled_crosscheck": {
+        "pooled": {
+          "otp": 65.3232213150388,
+          "service_delivered": 0.9360456443914081,
+          "ewt": 84.58,
+          "swt": 330.74,
+          "bunching": 0.0535
+        },
+        "consistency": {
+          "dates_checked": 30,
+          "dates_matching": 30,
+          "mismatches": [],
+          "tolerance": {
+            "otp": 0.01,
+            "service_delivered": 0.0001,
+            "ewt": 0.1,
+            "swt": 0.1,
+            "bunching": 0.0001
+          }
+        }
+      },
+      "gtfs_feed_versions": [
+        {
+          "snapshot_id": 5,
+          "feed_version": "20260829",
+          "loaded_at_utc": "2026-11-24T19:05:26",
+          "reasons": [
+            "covers"
+          ],
+          "dates": [
+            "2026-11-01",
+            "2026-11-02",
+            "2026-11-03",
+            "2026-11-04",
+            "2026-11-05",
+            "2026-11-06",
+            "2026-11-07",
+            "2026-11-08",
+            "2026-11-09",
+            "2026-11-10",
+            "2026-11-11",
+            "2026-11-12",
+            "2026-11-13",
+            "2026-11-14",
+            "2026-11-15",
+            "2026-11-16",
+            "2026-11-17",
+            "2026-11-18",
+            "2026-11-19",
+            "2026-11-20",
+            "2026-11-21",
+            "2026-11-22",
+            "2026-11-23",
+            "2026-11-24",
+            "2026-11-25",
+            "2026-11-26",
+            "2026-11-27",
+            "2026-11-28",
+            "2026-11-29",
+            "2026-11-30"
+          ],
+          "dates_computed_before_load": []
+        }
+      ],
+      "service_pattern_dates": [
+        {
+          "date": "2026-11-11",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "79714"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 9464,
+          "comparison_trips": 9482.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.9981016663151234
+        },
+        {
+          "date": "2026-11-23",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "79714"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 9464,
+          "comparison_trips": 9464.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 1.0
+        },
+        {
+          "date": "2026-11-24",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "79714"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 9464,
+          "comparison_trips": 9464.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 1.0
+        },
+        {
+          "date": "2026-11-25",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "79714"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 9464,
+          "comparison_trips": 9464.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 1.0
+        },
+        {
+          "date": "2026-11-26",
+          "day_type": "weekday",
+          "kind": "other_day_type",
+          "holiday_type": true,
+          "detail": null,
+          "runs_as": "sunday",
+          "active_services": [
+            "78967"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 7861,
+          "comparison_trips": 9464.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 0.8306213017751479
+        },
+        {
+          "date": "2026-11-27",
+          "day_type": "weekday",
+          "kind": "timetable_differs",
+          "holiday_type": false,
+          "detail": null,
+          "runs_as": null,
+          "active_services": [
+            "79714"
+          ],
+          "usual_services": [
+            [
+              "78968"
+            ]
+          ],
+          "scheduled_trips": 9464,
+          "comparison_trips": 9464.0,
+          "comparison_basis": "same_week",
+          "trip_ratio": 1.0
+        }
+      ],
+      "known_issues": [],
+      "dominated_routes": [
+        {
+          "route_id": "8BX",
+          "metrics": [
+            "ewt"
+          ],
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": null
+        },
+        {
+          "route_id": "TBUS",
+          "metrics": [
+            "ewt"
+          ],
+          "issue": null,
+          "mode": "bus",
+          "dominated_by_date": null
+        }
+      ],
+      "ewt_method": {
+        "rule_since_utc": "2026-11-26T06:00:00",
+        "status": "capped",
+        "n_dates": 30,
+        "capped_dates": [
+          "2026-11-01",
+          "2026-11-02",
+          "2026-11-03",
+          "2026-11-04",
+          "2026-11-05",
+          "2026-11-06",
+          "2026-11-07",
+          "2026-11-08",
+          "2026-11-09",
+          "2026-11-10",
+          "2026-11-11",
+          "2026-11-12",
+          "2026-11-13",
+          "2026-11-14",
+          "2026-11-15",
+          "2026-11-16",
+          "2026-11-17",
+          "2026-11-18",
+          "2026-11-19",
+          "2026-11-20",
+          "2026-11-21",
+          "2026-11-22",
+          "2026-11-23",
+          "2026-11-24",
+          "2026-11-25",
+          "2026-11-26",
+          "2026-11-27",
+          "2026-11-28",
+          "2026-11-29",
+          "2026-11-30"
+        ],
+        "old_method_dates": [],
+        "means_by_method": {
+          "capped": {
+            "n_days": 30,
+            "mean": 83.27361263905897
+          },
+          "old": {
+            "n_days": 0,
+            "mean": null
+          }
+        }
+      },
+      "ewt_scope": {
+        "default_gate_sec": 900,
+        "tiers": {}
+      },
+      "aggregates_computed_at_utc": {
+        "min": "2026-11-26T14:42:19",
+        "max": "2026-12-02T07:43:54"
+      }
+    }
+  },
+  "comparison": {
+    "sfmta": {
+      "otp": {
+        "differences": {
+          "mean": 2.6705415341979233,
+          "median_day": 2.1824128565731087,
+          "excluding_flagged": 2.660589406695493,
+          "excluding_routes": 2.6393864801297013
+        },
+        "direction_robust": true,
+        "method_comparable": true
+      },
+      "service_delivered": {
+        "differences": {
+          "mean": 0.012365093137579497,
+          "median_day": 0.010780949253311856,
+          "excluding_flagged": 0.011401272904336568,
+          "excluding_routes": 0.012399710958786891
+        },
+        "direction_robust": true,
+        "method_comparable": true
+      },
+      "ewt": {
+        "differences": {
+          "mean": 51.0048529332889,
+          "median_day": 57.325396118091106,
+          "excluding_flagged": 50.45467924859754,
+          "excluding_routes": 52.06200000000001
+        },
+        "direction_robust": true,
+        "method_comparable": true,
+        "like_for_like": false,
+        "not_like_for_like_reasons": [
+          "frequent_service_scope_differs"
+        ],
+        "swt_mean": {
+          "subject": 441.57630808327406,
+          "peer": 331.03877028833745
+        },
+        "ewt_share_of_swt": {
+          "subject": 0.30408892667997295,
+          "peer": 0.25155244676183086
+        }
+      },
+      "bunching": {
+        "differences": {
+          "mean": -0.018160810441425812,
+          "median_day": -0.01919886405383811,
+          "excluding_flagged": -0.01881248137285029,
+          "excluding_routes": -0.018006666666666664
+        },
+        "direction_robust": true,
+        "method_comparable": true
+      }
+    }
+  },
+  "caveats": [
+    "Different networks. WMATA's GTFS feed is bus-only. SFMTA's feed also carries Muni Metro light rail and cable car. OTP and service delivered pool every route in each feed (so Muni's include rail and cable car); EWT, SWT and bunching are restricted to bus routes (GTFS route_type 3) for both agencies.",
+    "One OTP window for both. Both agencies are measured on the same -2/+7 minute window at every observed stop. Neither agency publishes OTP this way (WMATA's scorecard uses timepoints; SFMTA publishes against its own standard), so these figures do not match either agency's official reporting.",
+    "Frequent-service scope differs. WMATA's per-route EWT gate uses WMATA's published frequent-route list (15 min for high-frequency and undesignated routes, 20 min for medium-frequency). SFMTA has no equivalent list, so every Muni route uses the 15-minute per-cell-hour gate. System EWT and SWT pool only cell-hours that pass the gate.",
+    "Feed semantics differ. Muni real-time data comes through the 511.org regional aggregator, which has a known duplicate stop_sequence artifact affecting per-stop matching; treat Muni figures as approximate rather than exact. Polling cadence and completeness thresholds differ by agency (WMATA Metrobus: trip updates every 30 s, vehicle positions every 60 s, 'complete' at ingest coverage >= 0.800, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Eastern; SFMTA (Muni): trip updates every 120 s, vehicle positions every 180 s, 'complete' at ingest coverage >= 0.533, i.e. 0.80 x the 0.667 ceiling its polling cadence allows, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Pacific).",
+    "No ridership weighting. Neither dataset carries passenger counts; system figures weight observations (stops, trips, headways) within a day and days equally across the period, not riders.",
+    "Service dates are agency-local (Eastern for WMATA, Pacific for SFMTA)."
+  ]
+}
