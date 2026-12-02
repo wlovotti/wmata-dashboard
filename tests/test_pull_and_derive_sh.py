@@ -17,20 +17,22 @@ SCRIPT = REPO_ROOT / "bin" / "pull-and-derive.sh"
 CHECK = "run python -m pipelines.refresh_by_day --check-args"
 
 
-def _run_script(tmp_path, *args, expect_rc=0) -> list[str]:
+def _run_script(tmp_path, *args, expect_rc=0, extra_env=None) -> list[str]:
     """Run the script with a recording fake ``uv``; return the recorded uv argument lines."""
     bindir = tmp_path / "bin"
-    bindir.mkdir()
+    bindir.mkdir(parents=True)
     record = tmp_path / "uv_calls.txt"
     fake = bindir / "uv"
     fake.write_text(
         "#!/bin/sh\n"
         f'echo "$*" >> "{record}"\n'
         'case "$*" in *--check-args*--dryrun*) exit 2 ;; esac\n'
+        'case "$*" in *backup_aggregates*) [ -n "$FAKE_BACKUP_FAIL" ] && exit 1 ;; esac\n'
         "exit 0\n"
     )
     fake.chmod(0o755)
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+    env.update(extra_env or {})
     env.pop("PULL_AND_DERIVE_LOCK_PID", None)
     proc = subprocess.run(
         ["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, check=False
@@ -52,7 +54,32 @@ def test_dry_run_skips_reload_and_lock(tmp_path):
     assert calls == [
         f"{CHECK} --dry-run --agency wmata",
         "run python -m pipelines.refresh_by_day --dry-run --agency wmata",
+        "run python scripts/backup_aggregates.py --agency wmata --dry-run",
     ]
+
+
+@pytest.mark.smoke
+def test_skip_backup_is_stripped_and_skips_backup(tmp_path):
+    """--skip-backup never reaches refresh_by_day and no backup runs (dry run and real)."""
+    calls = _run_script(tmp_path / "dry", "--dry-run", "--skip-backup", "--agency", "wmata")
+    assert not any("backup" in c for c in calls)
+    assert calls[0] == f"{CHECK} --dry-run --agency wmata"
+    calls = _run_script(tmp_path / "real", "--skip-backup", "--agency", "wmata")
+    assert not any("backup" in c for c in calls)
+    refresh = [c for c in calls if c.startswith("run python -m pipelines.refresh_by_day")]
+    assert refresh and not any("--skip-backup" in c for c in calls)
+
+
+@pytest.mark.smoke
+def test_backup_runs_after_refresh_and_failure_exits_4(tmp_path):
+    """A real run backs up after the refresh; a failing backup exits 4 (refresh kept)."""
+    calls = _run_script(tmp_path, "--agency", "sfmta")
+    refresh = [i for i, c in enumerate(calls) if "pipelines.refresh_by_day --agency" in c]
+    backup = [i for i, c in enumerate(calls) if "backup_aggregates.py --agency sfmta" in c]
+    assert refresh and backup and backup[0] > refresh[0]
+    _run_script(
+        tmp_path / "f", "--agency", "sfmta", expect_rc=4, extra_env={"FAKE_BACKUP_FAIL": "1"}
+    )
 
 
 @pytest.mark.smoke

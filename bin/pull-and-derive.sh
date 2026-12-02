@@ -10,6 +10,7 @@
 #   bin/pull-and-derive.sh --agency wmata --date 2026-09-29 --skip-housekeeping
 #   bin/pull-and-derive.sh --date 2026-10-03 --agency sfmta --force   # re-derive a done date
 #   bin/pull-and-derive.sh --dry-run                       # plan only: no reload, no lock, no writes
+#   bin/pull-and-derive.sh --skip-backup                   # refresh without the S3 aggregates backup
 #   bin/pull-and-derive.sh 35                              # legacy: = --lookback-days 35
 #   bin/pull-and-derive.sh --agency wmata --abandon-date 2026-10-07  # give up on a date that always fails
 #
@@ -39,6 +40,15 @@
 # (src/run_lock.py) for the whole run, GTFS reload included; a second run
 # exits 75 naming the holder. bin/pull-and-derive-nightly.sh relies on this
 # lock instead of taking its own.
+#
+# Backup (issue #288): after a refresh that exits 0 (not --abandon-date),
+# scripts/backup_aggregates.py dumps each agency's aggregate tables and
+# uploads them to s3://wmata-dashboard-backups/retention-exports/ with a size
+# check (the docs/DEPLOYMENT.md 12.4 runbook step). --skip-backup omits it.
+# A backup failure exits 4 with a loud message; the refresh itself is kept.
+# (This wrapper exit 4 is unrelated to run_daily_batch's internal guard code 4,
+# which refresh_by_day handles and never reaches the wrapper's exit status.)
+# The full pg_dump is a separate owner-run tool: scripts/backup_full_db.py.
 #
 # --dry-run writes nothing: it skips the GTFS reload and the lock and only
 # prints the plan. --agency X reloads only X's GTFS.
@@ -72,6 +82,14 @@
 # through scripts/local_recovery_2026_07.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# --skip-backup is ours, not refresh_by_day's: strip it before validation.
+skip_backup=0
+raw_args=()
+for a in "$@"; do
+  if [ "$a" = "--skip-backup" ]; then skip_backup=1; else raw_args+=("$a"); fi
+done
+set -- ${raw_args[@]+"${raw_args[@]}"}
 
 args=("$@")
 if [ "$#" -eq 1 ] && [[ "$1" =~ ^[0-9]+$ ]]; then
@@ -109,8 +127,13 @@ fi
 
 if [ "$dry_run" -eq 1 ]; then
   echo "== dry run: no GTFS reload, no lock, nothing written =="
-  PYTHONUNBUFFERED=1 uv run python -m pipelines.refresh_by_day ${args[@]+"${args[@]}"}
-  exit $?
+  dry_rc=0
+  PYTHONUNBUFFERED=1 uv run python -m pipelines.refresh_by_day ${args[@]+"${args[@]}"} || dry_rc=$?
+  if [ "$skip_backup" -eq 0 ]; then
+    echo "== dry run: S3 aggregates backup plan (nothing dumped or uploaded) =="
+    uv run python scripts/backup_aggregates.py --agency "$agency" --dry-run || true
+  fi
+  exit "$dry_rc"
 fi
 
 lock_rc=0
@@ -148,7 +171,22 @@ if [ "$gtfs_rc_wmata" -ne 0 ] || [ "$gtfs_rc_sfmta" -ne 0 ] || [ "$refresh_rc" -
   echo "  or end-of-run housekeeping/cleanup failed — see the refresh summary above;" >&2
   echo "  3 = only match-rate-held dates: reload that agency's GTFS, then rerun — docs/DEPLOYMENT.md 12.1;" >&2
   echo "  2 = bad arguments). Rerunning resumes at the first unfinished date." >&2
+  echo "  (aggregates backup not run because the refresh reported errors)" >&2
   echo "Done (with errors — see summary above)." >&2
   exit 1
+fi
+
+if [ "$skip_backup" -eq 1 ]; then
+  echo "== aggregates backup skipped (--skip-backup) =="
+else
+  echo "== S3 aggregates backup (issue #288): agency=$agency =="
+  backup_rc=0
+  uv run python scripts/backup_aggregates.py --agency "$agency" || backup_rc=$?
+  if [ "$backup_rc" -ne 0 ]; then
+    echo "!! BACKUP FAILED (rc=$backup_rc): the refresh above SUCCEEDED and is kept," >&2
+    echo "!! but the aggregates are NOT backed up to S3. Fix and run:" >&2
+    echo "!!   uv run python scripts/backup_aggregates.py --agency $agency" >&2
+    exit 4
+  fi
 fi
 echo "Done."

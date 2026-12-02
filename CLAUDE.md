@@ -64,6 +64,7 @@ uv sync --extra dev                          # install (psycopg2 is core; --extr
 uv run uvicorn api.main:app --reload         # API on :8000
 cd frontend && npm run dev                   # frontend on :5173
 bin/pull-and-derive.sh                       # freshness: per date fetch raw from S3 + load VP + replay + derive + prune local raw (--start/--end, --date, --dry-run)
+uv run python scripts/backup_full_db.py      # owner-run full pg_dump -Fc streamed to S3 (dry run; --apply dumps). Aggregates are backed up on every bin/pull-and-derive.sh run (--skip-backup omits); docs/DEPLOYMENT.md §12.5
 uv run python scripts/prune_local_archive.py # dry run: which local raw files are S3-verified + processed (--apply deletes)
 uv run python -m pipelines.apply_retention --agency wmata   # dry run: what the retention tiers would delete (--apply deletes)
 uv run python scripts/dedup_gtfs_snapshots.py --agency wmata --metadata-only  # GTFS snapshot de-dup plan (--prove / --apply / export)
