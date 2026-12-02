@@ -18,6 +18,15 @@ from src import db_backup  # noqa: E402
 pytestmark = pytest.mark.smoke
 
 
+@pytest.fixture(autouse=True)
+def _fake_pg16_tools(monkeypatch, tmp_path_factory):
+    """Point PG_BIN_DIR at fake v16 ``pg_dump``/``pg_restore`` so no test needs host Postgres tools."""
+    bindir = tmp_path_factory.mktemp("fakepg16")
+    for name in ("pg_dump", "pg_restore"):
+        _fake_tool(bindir / name, f"{name} (PostgreSQL) 16.4")
+    monkeypatch.setenv("PG_BIN_DIR", str(bindir))
+
+
 def test_keys_and_names():
     """Object naming matches the section 12.4 runbook and the wmata-db-backups layout."""
     assert (
