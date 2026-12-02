@@ -287,6 +287,11 @@ manually (`ssh -N -L 5433:localhost:5432 ubuntu@<INSTANCE_IP> &`), since the
 
 ## 5. Harden (Phase 3)
 
+> **Historical (VM decommissioned 2026-08-31).** Everything in this section —
+> the systemd units, the weekly `wmata-backup` timer, the S3 backup and
+> snapshot setup — described the old `wmata-data` VM and no longer runs. The
+> laptop's backups are in §12.5.
+
 ### 5.1 Install all systemd units
 
 ```bash
@@ -326,7 +331,7 @@ server, or note that OnCalendar= runs in the server's local timezone):**
 | wmata-metrics | daily 02:00 | `run_daily_batch.py` |
 | wmata-archive-positions | daily 04:00 | tier-3 VP → S3 parquet (30-day window) |
 | wmata-window-derived | daily 04:30 | tier-2 stop_events/runs 365-day window |
-| wmata-backup | Sun 01:00 | weekly `pg_dump -Fc | xz` → local + optional S3 |
+| wmata-backup | Sun 01:00 | weekly `pg_dump -Fc | xz` → local + optional S3 (**historical: VM gone, see §12.5**) |
 
 ### 5.2 S3 off-box backups (AWS S3)
 
@@ -592,6 +597,8 @@ below was run on that date.
 ---
 
 ## 6. Backup / restore drill
+
+> **Historical (VM-era).** For the laptop's backups and restore procedures see §12.5.
 
 **Create a backup manually** (run as `ubuntu` on the VM):
 ```bash
@@ -1579,7 +1586,12 @@ overrides the read-only ones); `--apply` takes the lock itself.
 
 2. **Backups** (`docs/MIGRATIONS.md` step 1, adapted to the laptop; ~97 GB
    free on 2026-11-24). The aggregates are what retention promises to keep
-   forever, so dump them every time (small) and keep a copy off the laptop:
+   forever, so dump them every time (small) and keep a copy off the laptop.
+   `bin/pull-and-derive.sh` now does exactly this after every successful
+   refresh (§12.5), so the copy is normally current; to take one by hand
+   right before a delete, run `uv run python scripts/backup_aggregates.py`
+   (it needs the v16 client tools: `pg_dump` 14 refuses the v16 server).
+   The equivalent manual commands:
 
    ```bash
    mkdir -p ~/backups
@@ -1734,6 +1746,79 @@ overrides the read-only ones); `--apply` takes the lock itself.
 stays only because `load_vp_from_parquet.py` imports its constants; its
 CLI now refuses to run (it would delete VP by `DATE(timestamp)` and
 duplicate an archive S3 already holds).
+
+### 12.5 Laptop backups and recovery (issue #288)
+
+The VM's weekly backup timer (§5) is gone. The laptop DBs
+(`wmata_dashboard` ~65 GB, `sfmta_dashboard`) are protected by four layers:
+
+| Layer | What it covers | How it is taken | S3 location |
+|---|---|---|---|
+| Aggregates dump | the forever tables: `system_metrics_daily`, `route_metrics_daily_overlay`, `route_headway_metrics`, `gtfs_snapshots`, `vp_archive_loaded_files`, `tu_archive_replayed_files` (~3 MB per agency) | **automatic**: every `bin/pull-and-derive.sh` run that exits 0, per agency, via `scripts/backup_aggregates.py` (`--skip-backup` omits it; `--dry-run` prints the plan) | `retention-exports/<db>_aggregates_<ts>.dump` (no lifecycle rule) |
+| Full `pg_dump -Fc` | everything, including stop-level rows and VP that S3 raw cannot rebuild | **owner-run**: `uv run python scripts/backup_full_db.py` (dry run) / `--apply`; streamed straight to S3, never to local disk | `wmata-db-backups/<db>_full_<ts>.dump` — **90-day expiry rule applies**, so re-run at least quarterly |
+| GTFS exports | GTFS snapshot zips | `scripts/dedup_gtfs_snapshots.py export` (§12.4); new feeds are also archived to `gtfs-archive/` on reload | `retention-exports/gtfs-db-export/`, `gtfs-archive/` |
+| S3 raw | raw GTFS-RT JSONL | the nano collector, permanently | `raw-jsonl-archive/` — `refresh_by_day` can re-derive stop-level rows and aggregates for service dates from 2026-08-22 |
+
+**A backup failure never undoes a refresh.** If the dump or upload fails (or
+the S3 size differs from the local file), the script prints `BACKUP FAILED`
+on stderr and `pull-and-derive.sh` exits 4 *after* the refresh finished and
+was kept; fix the cause and run `uv run python scripts/backup_aggregates.py`.
+A refresh that itself reported errors skips the backup. The dump uses the
+Homebrew PostgreSQL 16 client tools (`$PG_BIN_DIR` overrides the lookup).
+
+**Recovery story.**
+
+- *Lost or corrupted aggregates only:* restore the newest aggregates dump
+  (below). This is the whole story for citable output.
+- *Lost laptop / disk:* (1) restore the newest **full dump** if one exists
+  — it brings back everything as of its date; then run
+  `bin/pull-and-derive.sh` to catch up the days since. (2) With no full
+  dump: create the schema, restore the newest aggregates dump, reload GTFS
+  from `gtfs-archive/` / the GTFS exports, and re-derive service dates
+  >= 2026-08-22 from S3 raw with `refresh_by_day` (days of replay). Stop-level
+  rows and VP for dates before 2026-08-22 are then recoverable only from the
+  VM's final dumps in S3 (`final-dumps/`; the `wmata-db-backups/` copies
+  expire — see §12.4) or the WMATA VP parquet (5/03–8/01); aggregates for
+  those dates come from the aggregates dump. So take a full dump before
+  any retention `--apply` that deletes un-rederivable rows.
+- Anything an aggregates dump post-dates (e.g. a backfill run after it) is
+  lost on restore; the refresh takes a new dump each run, which is why it
+  is automatic.
+
+**Restore procedures** (always into a scratch DB first; use the v16 tools,
+e.g. `export PATH=/opt/homebrew/opt/postgresql@16/bin:$PATH`):
+
+```bash
+# Aggregates dump -> scratch DB (verified 2026-12-01: row counts of all six
+# tables identical to the source; see PR for #288)
+aws s3 cp s3://wmata-dashboard-backups/retention-exports/wmata_dashboard_aggregates_<ts>.dump /tmp/
+createdb wmata_restore_check
+pg_restore -d wmata_restore_check --no-owner /tmp/wmata_dashboard_aggregates_<ts>.dump
+for t in system_metrics_daily route_metrics_daily_overlay route_headway_metrics; do
+  psql -d wmata_restore_check -Atc "select '$t', count(*) from $t"; done
+# to repair the live DB instead, restore into scratch and copy the needed rows back
+# (INSERT ... SELECT / \copy); never pg_restore --clean into the primary.
+
+# Full dump -> scratch DB (stream; needs ~65 GB free for WMATA)
+createdb wmata_restore_full
+aws s3 cp s3://wmata-dashboard-backups/wmata-db-backups/wmata_dashboard_full_<ts>.dump - \
+  | pg_restore -d wmata_restore_full --no-owner --jobs 1
+# (-j needs a seekable file; to use parallel restore, aws s3 cp to local disk first)
+
+# GTFS exports: re-load the zip with scripts/reload_gtfs_complete.py (§12.1) or
+# restore from the dedup tool's export (§12.4 step "GTFS snapshot de-dup").
+```
+
+**Owner-run commands:**
+
+```bash
+uv run python scripts/backup_aggregates.py              # same step the refresh runs
+uv run python scripts/backup_full_db.py                 # dry run: prints plan + DB sizes
+uv run python scripts/backup_full_db.py --agency sfmta --apply
+uv run python scripts/backup_full_db.py --apply         # both; WMATA takes hours
+```
+
+---
 
 ## 13. Stateless collector (nano) — live topology
 
