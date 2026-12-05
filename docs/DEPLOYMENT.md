@@ -1934,8 +1934,8 @@ It exits 1 and writes nothing when under `--min-match-pct` (default 99.0; the
 QA feed measured 99.88%) of old stops match, when the snapshots are not on
 adjacent sides of one id epoch, or when that epoch already has rows and
 `--replace` was not given. It also refuses when the old snapshot already looks renumbered (most old
-rows have `stop_id == stop_code`, or most old ids exist as new ids): a feed
-loaded on/after the epoch would otherwise give an identity crosswalk that
+rows have `stop_id == stop_code`, or most old ids exist as new ids): a
+renumbered feed loaded before the epoch would otherwise give an identity crosswalk that
 passes the 99% gate. Default snapshot choice skips snapshots with no stop
 rows. Old stops with a blank or shared `stop_code` are
 never matched (listed in the summary, counted against the match percentage).

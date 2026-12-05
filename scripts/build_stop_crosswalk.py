@@ -191,7 +191,7 @@ def run(
             "REFUSED: the old snapshot already looks renumbered "
             f"({summary.identity_old} of {summary.total_old} old stops have stop_id == stop_code, "
             f"{summary.shared_ids} old stop_ids also exist as new ids); "
-            "it was probably loaded on/after the epoch. Pick an earlier --old-snapshot.",
+            "a renumbered feed was probably loaded before the epoch. Pick an earlier --old-snapshot.",
             file=sys.stderr,
         )
         return 1
