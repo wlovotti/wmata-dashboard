@@ -36,6 +36,12 @@
 # date failed, or with --skip-housekeeping) and SFMTA's 7-day
 # cleanup_trip_update_state once (skipped if an SFMTA date failed).
 #
+# --skip-gtfs-reload (ours, not refresh_by_day's) skips the "GTFS reload if
+# stale" step for both agencies and logs that it did; use it when a feed
+# must not be loaded yet (e.g. WMATA's 2026-12-06 restructured-id feed, issue
+# #291). Load/archive a feed by hand with scripts/reload_gtfs_complete.py
+# (--archive-only / --zip-path).
+#
 # Single instance: a non-dry run holds logs/.pull-and-derive.lock.d
 # (src/run_lock.py) for the whole run, GTFS reload included; a second run
 # exits 75 naming the holder. bin/pull-and-derive-nightly.sh relies on this
@@ -83,11 +89,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# --skip-backup is ours, not refresh_by_day's: strip it before validation.
+# --skip-backup / --skip-gtfs-reload are ours, not refresh_by_day's: strip it before validation.
 skip_backup=0
+skip_gtfs_reload=0
 raw_args=()
 for a in "$@"; do
-  if [ "$a" = "--skip-backup" ]; then skip_backup=1; else raw_args+=("$a"); fi
+  case "$a" in
+    --skip-backup) skip_backup=1 ;;
+    --skip-gtfs-reload) skip_gtfs_reload=1 ;;
+    *) raw_args+=("$a") ;;
+  esac
 done
 set -- ${raw_args[@]+"${raw_args[@]}"}
 
@@ -145,7 +156,11 @@ fi
 trap 'uv run python -m src.run_lock release --pid $$ >/dev/null 2>&1 || true' EXIT
 export PULL_AND_DERIVE_LOCK_PID=$$
 
-echo "== GTFS reload if stale (>7 days): agency=$agency =="
+if [ "$skip_gtfs_reload" -eq 1 ]; then
+  echo "== GTFS reload SKIPPED (--skip-gtfs-reload): stale GTFS is left as-is =="
+else
+  echo "== GTFS reload if stale (>7 days): agency=$agency =="
+fi
 # A transient WMATA (or SFMTA) API failure here must not block an
 # otherwise-healthy freshness run — stale-but-valid GTFS is the status quo.
 # Capture each agency's exit code and keep going. A reload landing a feed
@@ -153,10 +168,10 @@ echo "== GTFS reload if stale (>7 days): agency=$agency =="
 # the GTFS snapshot per service date (issue #258).
 gtfs_rc_wmata=0
 gtfs_rc_sfmta=0
-if [ "$agency" = "both" ] || [ "$agency" = "wmata" ]; then
+if [ "$skip_gtfs_reload" -eq 0 ] && { [ "$agency" = "both" ] || [ "$agency" = "wmata" ]; }; then
   PYTHONUNBUFFERED=1 uv run python scripts/run_gtfs_reload.py --agency wmata --max-age-days 7 || gtfs_rc_wmata=$?
 fi
-if [ "$agency" = "both" ] || [ "$agency" = "sfmta" ]; then
+if [ "$skip_gtfs_reload" -eq 0 ] && { [ "$agency" = "both" ] || [ "$agency" = "sfmta" ]; }; then
   PYTHONUNBUFFERED=1 uv run python scripts/run_gtfs_reload.py --agency sfmta --max-age-days 7 || gtfs_rc_sfmta=$?
 fi
 

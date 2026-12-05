@@ -318,9 +318,11 @@ def _stub_reload(monkeypatch, db_session, current_notes: str | None):
 
     applied = []
 
-    def _fake_apply(db, gtfs_data, content_sha256=None, archive_uri=None):
+    def _fake_apply(db, gtfs_data, content_sha256=None, archive_uri=None, source=None):
         """Record the apply call instead of loading."""
-        applied.append({"content_sha256": content_sha256, "archive_uri": archive_uri})
+        applied.append(
+            {"content_sha256": content_sha256, "archive_uri": archive_uri, "source": source}
+        )
         return 8
 
     class _NoCloseSession:
@@ -533,3 +535,216 @@ def test_download_error_never_leaks_the_query_param_api_key(monkeypatch):
             _download_gtfs_zip(cfg)
         assert encoded not in str(excinfo.value)
         assert "<redacted>" in str(excinfo.value)
+
+
+@pytest.mark.smoke
+def test_archive_only_uploads_and_makes_no_db_writes(db_session, monkeypatch):
+    """archive_only=True uploads the exact zip and returns before any DB access."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _no_db(db_url=None):
+        """Fail if the DB is touched at all."""
+        raise AssertionError("archive-only must not open a DB session")
+
+    monkeypatch.setattr(reload_module, "get_session", _no_db)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3) is None
+    )
+    assert applied == []
+    [(bucket, key)] = list(s3.objects)
+    assert key.startswith("gtfs-archive/wmata/")
+    assert s3.objects[(bucket, key)]["Body"] == zip_bytes
+
+
+@pytest.mark.smoke
+def test_archive_only_rejects_no_archive():
+    """archive_only with archive=False is contradictory and raises."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(ValueError, match="archive"):
+        reload_module.reload_complete_gtfs(agency="wmata", archive=False, archive_only=True)
+
+
+@pytest.mark.smoke
+def test_cli_rejects_archive_only_with_no_archive(monkeypatch):
+    """The argparse layer refuses --archive-only --no-archive (exit 2)."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(SystemExit) as exc:
+        reload_module.parse_cli_args(["--archive-only", "--no-archive"])
+    assert exc.value.code == 2
+    ns = reload_module.parse_cli_args(["--zip-path", "x.zip", "--archive-only"])
+    assert ns.zip_path == "x.zip" and ns.archive_only
+
+
+@pytest.mark.smoke
+def test_zip_path_loads_local_zip_without_downloading(db_session, monkeypatch, tmp_path):
+    """zip_path replaces the download but still hashes, archives and applies."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _no_download(cfg):
+        """Fail if the network download runs."""
+        raise AssertionError("--zip-path must not download")
+
+    monkeypatch.setattr(reload_module, "_download_gtfs_zip", _no_download)
+    local = tmp_path / "qa.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3) == 8
+    )
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Body"] == zip_bytes
+    assert applied[0]["archive_uri"] == f"s3://{bucket}/{key}"
+    assert applied[0]["content_sha256"] == reload_module.gtfs_content_sha256(zip_bytes)
+
+
+@pytest.mark.smoke
+def test_zip_path_with_no_archive_skips_upload(db_session, monkeypatch, tmp_path):
+    """zip_path + archive=False loads locally with no S3 traffic."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "qa.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), archive=False, s3_client=s3
+        )
+        == 8
+    )
+    assert s3.calls == []
+    assert applied[0]["archive_uri"] is None
+
+
+@pytest.mark.smoke
+def test_zip_path_missing_file_raises(tmp_path):
+    """A nonexistent --zip-path fails fast with a clear error."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(FileNotFoundError):
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(tmp_path / "nope.zip"))
+
+
+def _seed_agency(db_session, agency_id):
+    """Add an Agency row to the test DB (the zip fixture's agency_id is '1')."""
+    from src.models import Agency
+
+    db_session.add(Agency(agency_id=agency_id, agency_name="Seeded"))
+    db_session.commit()
+
+
+@pytest.mark.smoke
+def test_zip_path_refuses_zip_from_other_agency(db_session, monkeypatch, tmp_path):
+    """DB already has agency 'WMATA' but the zip says agency_id '1' -> refuse before S3/DB writes."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    _seed_agency(db_session, "WMATA")
+    local = tmp_path / "wrong.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    with pytest.raises(RuntimeError, match="agency mismatch"):
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    assert s3.calls == [] and applied == []
+
+    # --force overrides the guard.
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), s3_client=s3, force=True
+        )
+        == 8
+    )
+
+
+@pytest.mark.smoke
+def test_zip_path_allows_matching_agency(db_session, monkeypatch, tmp_path):
+    """A zip sharing an agency_id with the DB passes the guard."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    _seed_agency(db_session, "1")
+    local = tmp_path / "ok.zip"
+    local.write_bytes(zip_bytes)
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), archive=False, s3_client=_FakeS3()
+        )
+        == 8
+    )
+
+
+@pytest.mark.smoke
+def test_zip_path_source_recorded_in_metadata_and_notes(db_session, monkeypatch, tmp_path):
+    """A local-zip load tags the S3 object metadata and passes source=local:<basename> to apply."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "qa_feed.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Metadata"]["source"] == "local:qa_feed.zip"
+    assert applied[0]["source"] == "local:qa_feed.zip"
+
+
+@pytest.mark.smoke
+def test_apply_notes_carry_source_token(db_session):
+    """apply_gtfs_to_db appends '; source=...' after the existing tokens when given."""
+    from scripts.reload_gtfs_complete import apply_gtfs_to_db, parse_gtfs_zip
+    from src.agency_config import load_agency_config
+    from src.models import GTFSSnapshot
+
+    files = {
+        **MINIMAL_FILES,
+        **WMATA_PLUS_FILES,
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,"
+            "start_date,end_date\nWK,1,1,1,1,1,0,0,20260101,20261231\n"
+        ),
+    }
+    data = parse_gtfs_zip(_build_zip_bytes(files), load_agency_config("wmata"))
+    sid = apply_gtfs_to_db(
+        db_session, data, content_sha256="abc", archive_uri="s3://b/k", source="local:q.zip"
+    )
+    notes = db_session.query(GTFSSnapshot).filter_by(snapshot_id=sid).one().notes
+    assert "content_sha256=abc; archive=s3://b/k; source=local:q.zip" in notes
+
+
+@pytest.mark.smoke
+def test_zip_path_source_is_sanitised(db_session, monkeypatch, tmp_path):
+    """A hostile/non-ASCII filename cannot inject notes tokens or break S3 metadata."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "a; archive=s3:__x\u00e9.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    meta_source = s3.objects[(bucket, key)]["Metadata"]["source"]
+    assert meta_source == applied[0]["source"]
+    assert meta_source.isascii()
+    assert ";" not in meta_source and " " not in meta_source and "=" not in meta_source
+
+
+@pytest.mark.smoke
+def test_archive_only_does_not_run_the_full_parser(db_session, monkeypatch):
+    """archive-only reads feed_version from feed_info.txt alone; parse_gtfs_zip is never called."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _boom(*a, **k):
+        """Fail if the full parser runs."""
+        raise AssertionError("full parser must not run for --archive-only")
+
+    monkeypatch.setattr(reload_module, "parse_gtfs_zip", _boom)
+    s3 = _FakeS3()
+    reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Metadata"]["feed-version"] == "unknown"
+
+    files = {**MINIMAL_FILES, "feed_info.txt": "feed_publisher_name,feed_version\nT,S99\n"}
+    monkeypatch.setattr(reload_module, "_download_gtfs_zip", lambda cfg: _build_zip_bytes(files))
+    s3b = _FakeS3()
+    reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3b)
+    [(b, k)] = list(s3b.objects)
+    assert s3b.objects[(b, k)]["Metadata"]["feed-version"] == "S99"

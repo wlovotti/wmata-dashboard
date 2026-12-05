@@ -1059,6 +1059,30 @@ date's *own* resolved schedule doesn't know the feed's trip_ids, the
 
 ---
 
+### 12.1a Holding a GTFS feed back: `--skip-gtfs-reload`, `--archive-only`, `--zip-path` (issue #291)
+
+`bin/pull-and-derive.sh` step 1 reloads each agency's GTFS when the newest
+snapshot is more than 7 days old. To keep it from loading a feed early
+(e.g. WMATA's restructured-id feed published 2026-12-06 15:00 ET while
+GTFS-RT keeps the old ids until 2026-12-09 00:00 ET), pass
+`--skip-gtfs-reload`: both agencies' reload is skipped and the log says
+`GTFS reload SKIPPED`. `--dry-run` is unchanged (it never reloads).
+
+`scripts/reload_gtfs_complete.py` gained two flags:
+
+- `--archive-only` downloads, hashes and uploads the zip to S3
+  `gtfs-archive/<agency>/` and exits before opening any DB session. It
+  contradicts `--no-archive` (argparse rejects the pair).
+- `--zip-path FILE` loads a local zip instead of downloading, through the
+  same hash / archive / single-transaction path (combine with
+  `--no-archive` to rehearse in a scratch DB without touching S3, or with
+  `--archive-only` to archive a local zip). A local zip whose `agency_id`
+  shares none with the target DB's `agency` rows is refused before any
+  upload or write (an empty DB is allowed; `--force` overrides; the guard
+  is not applied with `--archive-only`, which opens no DB session). A
+  local-zip load is tagged `source=local:<file>` in the snapshot notes and
+  the S3 object's `source` metadata.
+
 ### 12.2 Replay manifest (`tu_archive_replayed_files`, PR #245)
 
 The replay leg is manifest-idempotent: each `(archive file, target
