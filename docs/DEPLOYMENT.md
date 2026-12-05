@@ -1893,6 +1893,57 @@ uv run python scripts/backup_full_db.py --apply         # both; WMATA takes hour
 
 ---
 
+### 12.6 Stop-id crosswalk for the 2026-12-09 id epoch (issue #294)
+
+On 2026-12-09 every WMATA bus `stop_id` becomes the stop's old `stop_code`
+(`id_epochs` in `config/agencies/wmata.yaml`). History keeps the old ids; there
+is no read-time translation. `stop_id_crosswalk` is an **ad hoc analysis
+table**: nothing in the API or pipelines reads it. One row per old `stop_id` of
+the last pre-epoch snapshot, keyed `(epoch_date, old_stop_id)`, with
+`new_stop_id` (NULL when unmatched, blank-code, or ambiguous), old/new lat/lon,
+`moved_m`, `moved_flag` (> 50 m), and both snapshot ids.
+
+**When.** Owner-run, once, after the renumbered feed is loaded on or after
+2026-12-09 (`scripts/reload_gtfs_complete.py --agency wmata`, or the refresh's
+GTFS step). Before that no post-epoch snapshot exists and the tool refuses.
+
+**How.** Back up first (`docs/MIGRATIONS.md` step 1; `bin/pull-and-derive.sh`
+already dumps the aggregates, or run `scripts/backup_full_db.py`). The table is
+new, so nothing existing is altered; `--apply` creates it if absent.
+
+```bash
+# dry run: picks the newest snapshot before / on-or-after the epoch, prints
+# matched %, unmatched old ids, new-only ids, moved stops, duplicate/blank codes
+uv run python scripts/build_stop_crosswalk.py --agency wmata
+# explicit snapshots (ids from gtfs_snapshots), then write
+uv run python scripts/build_stop_crosswalk.py --agency wmata --old-snapshot N --new-snapshot M --apply
+# rebuild after fixing a bad choice: deletes only this epoch's rows in this table
+uv run python scripts/build_stop_crosswalk.py --agency wmata --old-snapshot N --new-snapshot M --apply --replace
+```
+
+It exits 1 and writes nothing when under `--min-match-pct` (default 99.0; the
+QA feed measured 99.88%) of old stops match, when the snapshots are not on
+adjacent sides of one id epoch, or when that epoch already has rows and
+`--replace` was not given. Old stops with a blank or shared `stop_code` are
+never matched (listed in the summary, counted against the match percentage).
+Writes are one transaction. Expect about 9 old codes unmatched, 41 new-only
+ids, and 49 stops moved more than 50 m.
+
+**Example ad hoc join** (a pre-epoch stop's events carried onto the new id):
+
+```sql
+SELECT x.new_stop_id, se.service_date, COUNT(*) AS events
+FROM stop_events se
+JOIN stop_id_crosswalk x
+  ON x.old_stop_id = se.stop_id AND x.epoch_date = DATE '2026-12-09'
+WHERE se.service_date < DATE '2026-12-09'
+  AND x.new_stop_id IS NOT NULL
+  AND NOT x.moved_flag          -- optional: drop stops that physically moved
+GROUP BY 1, 2;
+```
+
+---
+
 ## 13. Stateless collector (nano) — live topology
 
 **Status:** this section documents the stateless-collector rewrite, shipped

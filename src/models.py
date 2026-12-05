@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -1541,3 +1542,35 @@ class SystemWeeklyNarrative(Base):
     model_id = Column(String, nullable=False)
     prompt_version = Column(String, nullable=False)
     metrics_snapshot_hash = Column(String, nullable=False)  # SHA-256 hex
+
+
+class StopIdCrosswalk(Base):
+    """Old stop_id to new stop_id mapping across an id epoch (issue #294).
+
+    One row per old ``stop_id`` of the last pre-epoch GTFS snapshot, built by
+    ``scripts/build_stop_crosswalk.py`` from ``old.stop_code == new.stop_id``.
+    ``new_stop_id`` is NULL when the old stop has no unambiguous match.
+    For ad hoc longitudinal analysis only: no API or pipeline reads this table.
+    The primary key ``(epoch_date, old_stop_id)`` lets a rebuild for the same
+    epoch replace its rows rather than duplicate them.
+    """
+
+    __tablename__ = "stop_id_crosswalk"
+
+    epoch_date = Column(Date, nullable=False)
+    old_stop_id = Column(String, nullable=False)
+    stop_code = Column(String)  # the old stop's stop_code (NULL when blank)
+    new_stop_id = Column(String, index=True)  # NULL = unmatched / ambiguous
+    old_lat = Column(Float)
+    old_lon = Column(Float)
+    new_lat = Column(Float)
+    new_lon = Column(Float)
+    moved_m = Column(Float)  # haversine metres, NULL when unmatched
+    moved_flag = Column(Boolean, nullable=False, default=False)
+    old_snapshot_id = Column(Integer, nullable=False)
+    new_snapshot_id = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utcnow_naive)  # naive UTC
+
+    __table_args__ = (
+        PrimaryKeyConstraint("epoch_date", "old_stop_id", name="uq_stop_id_crosswalk"),
+    )
