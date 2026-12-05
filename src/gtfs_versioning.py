@@ -78,7 +78,13 @@ class SnapshotChoice:
 
     @property
     def is_current(self) -> bool:
-        """True when the chosen snapshot is the live ``is_current`` one."""
+        """True when the chosen snapshot is the live ``is_current`` one.
+
+        Always False for a no-eligible choice (#292): it names no snapshot,
+        and ``is_current`` may be on the wrong side of an id epoch.
+        """
+        if self.no_eligible_snapshot:
+            return False
         return self.snapshot_id is None or self.snapshot_id == self.current_snapshot_id
 
     @property
@@ -88,7 +94,16 @@ class SnapshotChoice:
         Returning None for the current snapshot keeps the steady-state
         (no feed boundary) code path byte-for-byte what it was before
         per-date resolution existed.
+
+        Raises ValueError for a no-eligible choice (#292): "no override"
+        would mean ``is_current``, the wrong id space. Callers must hold the
+        date and never ask for its override.
         """
+        if self.no_eligible_snapshot:
+            raise ValueError(
+                "no GTFS snapshot is eligible for this date (id epoch): "
+                "there is no override_id, and is_current must not be used"
+            )
         return None if self.is_current else self.snapshot_id
 
 

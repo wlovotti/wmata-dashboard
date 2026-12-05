@@ -944,3 +944,121 @@ def test_match_rate_of_a_held_choice_is_zero_not_is_current(db_session):
     )
     assert result.rate == 0.0
     assert result.gtfs_snapshot_id is None
+
+
+@pytest.mark.smoke
+def test_no_eligible_choice_can_never_yield_no_override():
+    """A held choice is not is_current, has no override_id, and cannot become CLI args."""
+    from pipelines.run_daily_batch import snapshot_args
+
+    held = SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE)
+    assert not held.is_current
+    with pytest.raises(ValueError, match="id epoch"):
+        held.override_id  # noqa: B018
+    with pytest.raises(ValueError, match="id epoch"):
+        snapshot_args(held)
+    # Ordinary choices are untouched.
+    assert SnapshotChoice(None, None, REASON_FALLBACK_CURRENT).is_current
+    assert SnapshotChoice(30, 31, REASON_COVERS).override_id == 30
+
+
+def _run_batch_direct(tmp_path, monkeypatch, target_dates, resolver, extra_dates_for):
+    """Run run_batch (agency=sfmta) with run_pipeline stubbed; return (calls, log, held, skipped)."""
+    import pipelines.run_daily_batch as rdb
+
+    calls = []
+
+    def _fake_run_pipeline(module, service_date, log_handle, extra_args=None, agency="wmata"):
+        """Record the call; derive pipelines also report day-shifted dates."""
+        calls.append((module, service_date))
+        return 0, 0.0, extra_dates_for(module, service_date)
+
+    monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+    held, skipped = set(), set()
+    with (tmp_path / "b.log").open("a") as log:
+        rdb.run_batch(
+            target_dates,
+            log,
+            agency="sfmta",
+            snapshot_resolver=resolver,
+            match_guard=lambda d, c: None,
+            guard_skipped=skipped,
+            epoch_held=held,
+            has_runs=lambda d: True,
+            housekeeping=False,
+        )
+    return calls, (tmp_path / "b.log").read_text(), held, skipped
+
+
+@pytest.mark.smoke
+def test_day_shifted_epoch_held_date_is_not_aggregated_against_is_current(tmp_path, monkeypatch):
+    """12/09 derives on the new feed; its owl rows land under 12/08, which is held in Phase 2."""
+    from pipelines.run_daily_batch import PIPELINES
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+    choices = {
+        d9: SnapshotChoice(31, 31, REASON_COVERS),
+        d8: SnapshotChoice(None, 31, REASON_NO_EPOCH_ELIGIBLE),
+    }
+    derive_modules = {p["module"] for p in PIPELINES if p["depends_on"] is None}
+
+    calls, log_text, held, skipped = _run_batch_direct(
+        tmp_path,
+        monkeypatch,
+        [d9],
+        choices.__getitem__,
+        lambda m, d: {d9, d8} if m in derive_modules else set(),
+    )
+    assert all(day != d8 for _, day in calls)
+    assert any(day == d9 for _, day in calls)
+    assert held == {d8}
+    assert skipped == set()  # not a match-rate skip
+    assert "SKIP aggregate for 2026-12-08" in log_text
+    assert "id epoch" in log_text
+
+
+@pytest.mark.smoke
+def test_epoch_held_target_is_reported_as_an_epoch_hold_not_a_match_rate_failure(
+    tmp_path, monkeypatch
+):
+    """Phase 1 hold: its own set, and the SKIP line names the epoch, not the 90% rule."""
+    d10 = date(2026, 12, 10)
+    calls, log_text, held, skipped = _run_batch_direct(
+        tmp_path,
+        monkeypatch,
+        [d10],
+        lambda d: SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE),
+        lambda m, d: set(),
+    )
+    assert calls == []
+    assert held == {d10}
+    assert skipped == set()
+    assert "SKIP all pipelines for 2026-12-10" in log_text
+    assert "id epoch" in log_text
+    assert "load the matching feed" in log_text
+    assert "90%" not in log_text
+    assert "match <" not in log_text
+
+
+@pytest.mark.smoke
+def test_main_exit_code_5_when_only_epoch_holds_and_summary_names_them(
+    tmp_path, monkeypatch, capsys
+):
+    """Epoch-only holds exit 5 and are listed as epoch-held, not match-rate-skipped."""
+    import pipelines.run_daily_batch as rdb
+
+    def _fake_run_batch(target_dates, log_handle, epoch_held=None, **kwargs):
+        """Pretend the id-epoch guard held the only date."""
+        epoch_held.add(target_dates[0])
+        return 0
+
+    monkeypatch.setattr(rdb, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(rdb, "determine_target_dates", lambda **k: [date(2026, 12, 10)])
+    monkeypatch.setattr(rdb, "list_active_route_ids", lambda **k: [])
+    monkeypatch.setattr(rdb, "run_batch", _fake_run_batch)
+    monkeypatch.setattr("sys.argv", ["run_daily_batch.py"])
+
+    assert rdb.main() == rdb.EXIT_EPOCH_HELD_ONLY == 5
+    out = capsys.readouterr().out
+    assert "epoch-held dates" in out and "2026-12-10" in out
+    assert "guard-skipped dates (match-rate collapse, not derived): none" in out

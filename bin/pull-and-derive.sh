@@ -27,7 +27,7 @@
 #   2. load VP for those UTC days (load_vp_archive.py --utc-date);
 #   3. replay trip updates for D (SFMTA keeps --allow-empty);
 #   4. derive D (run_daily_batch.py --date D --skip-housekeeping
-#      --exclude-date <held/failed dates>); exit 3 = "held", run continues;
+#      --exclude-date <held/failed dates>); exit 3 (match-rate) or 5 (GTFS id-epoch, #292) = "held", run continues;
 #   5. delete trip_update_state before min(D, today-7) and VACUUM it;
 #   6. prune local raw files dated before the next date's first needed UTC
 #      date, only if byte-identical in S3 and recorded in the manifests.
@@ -184,7 +184,9 @@ if [ "$gtfs_rc_wmata" -ne 0 ] || [ "$gtfs_rc_sfmta" -ne 0 ] || [ "$refresh_rc" -
   echo "  gtfs_reload wmata rc=$gtfs_rc_wmata sfmta rc=$gtfs_rc_sfmta (a transient API failure just leaves that agency's GTFS stale; rerun to retry)" >&2
   echo "  refresh rc=$refresh_rc (1 = a date failed, a warning (guard could not run / state cleanup)," >&2
   echo "  or end-of-run housekeeping/cleanup failed — see the refresh summary above;" >&2
-  echo "  3 = only match-rate-held dates: reload that agency's GTFS, then rerun — docs/DEPLOYMENT.md 12.1;" >&2
+  echo "  3 = only held dates: a match-rate hold (reload that agency's GTFS, then rerun — docs/DEPLOYMENT.md 12.1)" >&2
+  echo "      or a GTFS id-epoch hold (no snapshot on the date's side of the epoch: load the matching feed — the" >&2
+  echo "      refresh progress detail says which; docs/DEPLOYMENT.md, per-date GTFS snapshot);" >&2
   echo "  2 = bad arguments). Rerunning resumes at the first unfinished date." >&2
   echo "  (aggregates backup not run because the refresh reported errors)" >&2
   echo "Done (with errors — see summary above)." >&2

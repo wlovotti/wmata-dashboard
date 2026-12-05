@@ -88,7 +88,11 @@ from src.frequent_routes import (
     load_medium_freq_route_ids,
 )
 from src.gtfs_calendar import scheduled_service_ids_for_date
-from src.gtfs_versioning import REASON_COVERS, resolve_gtfs_snapshot_for_date
+from src.gtfs_versioning import (
+    REASON_COVERS,
+    REASON_NO_EPOCH_ELIGIBLE,
+    resolve_gtfs_snapshot_for_date,
+)
 from src.models import (
     GTFSSnapshot,
     Route,
@@ -810,8 +814,11 @@ def service_pattern_dates(
     for iso, snapshot_id in sorted(snapshot_by_date.items()):
         d = date_type.fromisoformat(iso)
         day_type = _day_type_for(d)
-        active = cal.active(d, snapshot_id)
-        trips = cal.trips(snapshot_id, active)
+        held = reason_by_date.get(iso) == REASON_NO_EPOCH_ELIGIBLE
+        # A held date (id epoch, #292) has no eligible snapshot; snapshot_id None
+        # would read the is_current service sets, so do not look anything up.
+        active = frozenset() if held else cal.active(d, snapshot_id)
+        trips = 0 if held else cal.trips(snapshot_id, active)
         entry = {
             "date": iso,
             "day_type": day_type,
@@ -830,7 +837,9 @@ def service_pattern_dates(
         if reason != REASON_COVERS or (not active and iso in observed_service_dates):
             entry["kind"] = "feed_not_covering"
             entry["detail"] = (
-                f"snapshot resolution: {reason}"
+                "no eligible snapshot (id epoch)"
+                if held
+                else f"snapshot resolution: {reason}"
                 if reason != REASON_COVERS
                 else "no scheduled service in the resolved feed, but service was observed"
             )
@@ -1525,6 +1534,9 @@ def build_agency_section(
     bus_ids_by_date: dict[str, set[str]] = {}
     for d in eligible:
         sid = snapshot_by_date.get(d.isoformat())
+        if reason_by_date.get(d.isoformat()) == REASON_NO_EPOCH_ELIGIBLE:
+            bus_ids_by_date[d.isoformat()] = set()  # held (id epoch): never read is_current
+            continue
         if sid not in bus_ids_cache:
             bus_ids_cache[sid] = bus_route_ids(db, gtfs_snapshot_id=sid)
         bus_ids_by_date[d.isoformat()] = bus_ids_cache[sid]
@@ -2445,6 +2457,12 @@ def _render_feed_versions(section: dict, rev: bool = False) -> list[str]:
     for fv in section["gtfs_feed_versions"]:
         dates = fv["dates"]
         span = dates[0] if len(dates) == 1 else f"{dates[0]} to {dates[-1]} ({len(dates)} dates)"
+        if REASON_NO_EPOCH_ELIGIBLE in fv["reasons"]:
+            lines.append(
+                f"- {section['display_name']}: no eligible snapshot (id epoch) for {span}; "
+                "no loaded GTFS feed is on these dates' side of the agency's id epoch"
+            )
+            continue
         lines.append(
             f"- {section['display_name']}: feed_version {fv['feed_version']} "
             f"(snapshot {fv['snapshot_id']}, loaded {fv['loaded_at_utc']} UTC) for {span}; "

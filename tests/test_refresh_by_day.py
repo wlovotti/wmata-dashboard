@@ -687,3 +687,20 @@ def test_explicit_date_without_vp_source_is_refused(tmp_path, monkeypatch):
     assert plan() == mod.EXIT_USAGE
     runs = plan("--allow-missing-vp")
     assert [r.dates for r in runs] == [[date(2026, 7, 15)]]
+
+
+@pytest.mark.smoke
+def test_epoch_held_date_is_held_with_the_epoch_reason_and_run_exits_3(tmp_path):
+    """Batch exit 5 (id-epoch hold) records held with the epoch reason; same rerun contract."""
+    steps = FakeSteps(derive_rc={("wmata", D1): 5})
+    run = _run(tmp_path, "wmata", [D1, D2])
+    assert run_refresh([run], steps, force=False, housekeeping=True) == EXIT_HELD_ONLY
+    assert run.progress.status(D1) == HELD
+    detail = run.progress.data["dates"][D1.isoformat()]["detail"]
+    assert "id epoch" in detail and "match-rate" not in detail
+    assert steps.excludes[("wmata", D2)] == [D1]
+    rerun = FakeSteps()
+    run_refresh(
+        [_run(tmp_path, "wmata", [D1, D2], with_runs={D2})], rerun, force=False, housekeeping=False
+    )
+    assert rerun.steps_for("wmata", "derive") == [D1]

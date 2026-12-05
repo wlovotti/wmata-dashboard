@@ -1896,3 +1896,35 @@ def test_method_text_states_masking_limitation_and_undetermined_wording():
     card["comparison"] = sc.compare_direction(card["agencies"], "wmata")
     md = sc.render_markdown(card)
     assert "could not be loaded, or lists no medium-frequency routes, when this report" in md
+
+
+@pytest.mark.smoke
+def test_epoch_held_date_reads_no_is_current_service_sets_and_renders_plainly(db_session):
+    """A held date (#292) is feed_not_covering with no is_current lookups; the report says why."""
+    _seed_snapshot(db_session, [_cal_range("WD", "MTWRF", "20260801", "20261231")])
+    iso = "2026-10-14"
+    out = sc.service_pattern_dates(
+        db_session, {iso: None}, reason_by_date={iso: "no_epoch_eligible_snapshot"}
+    )
+    assert len(out) == 1
+    entry = out[0]
+    assert entry["kind"] == "feed_not_covering"
+    assert entry["detail"] == "no eligible snapshot (id epoch)"
+    assert entry["active_services"] == [] and entry["scheduled_trips"] == 0
+
+    section = {
+        "display_name": "WMATA",
+        "gtfs_feed_versions": [
+            {
+                "snapshot_id": None,
+                "feed_version": None,
+                "loaded_at_utc": None,
+                "reasons": ["no_epoch_eligible_snapshot"],
+                "dates": [iso],
+                "dates_computed_before_load": [],
+            }
+        ],
+    }
+    text = " ".join(sc._render_feed_versions(section))
+    assert "no eligible snapshot (id epoch)" in text
+    assert "None" not in text

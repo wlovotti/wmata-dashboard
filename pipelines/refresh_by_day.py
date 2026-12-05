@@ -208,6 +208,7 @@ EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_HELD_ONLY = 3  # same meaning as run_daily_batch's EXIT_GUARD_SKIPS_ONLY
 BATCH_GUARD_ERROR = 4  # run_daily_batch's EXIT_GUARD_ERROR
+BATCH_EPOCH_HELD_ONLY = 5  # run_daily_batch's EXIT_EPOCH_HELD_ONLY (id-epoch hold, #292)
 
 
 def log(msg: str) -> None:
@@ -541,6 +542,10 @@ def process_date(run: AgencyRun, d: date, steps, force: bool) -> str:
     elif rc == EXIT_HELD_ONLY:
         status = HELD
         detail = "match-rate guard held the date"
+    elif rc == BATCH_EPOCH_HELD_ONLY:
+        status = HELD
+        detail = "no GTFS snapshot on this side of the id epoch — load the matching feed"
+        log(f"== {label}: HELD ({detail})")
     else:
         run.progress.record(d, FAILED, f"derive rc={rc}")
         log(f"== {label}: FAILED at derive (rc={rc})")
