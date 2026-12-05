@@ -46,8 +46,8 @@ from src.ewt import (
 )
 from src.excess_trip_time import compute_excess_trip_time
 from src.frequent_routes import get_cell_hour_gate_sec, load_frequent_route_ids
+from src.gtfs_calendar import scheduled_service_ids_for_date
 from src.models import (
-    Calendar,
     Corridor,
     CorridorRouteMembership,
     CorridorSlipRollup,
@@ -3939,59 +3939,20 @@ def _route_otp_window_mean(
     return sum(values) / len(values)
 
 
-def _scheduled_trips_per_day_type(db: Session) -> dict[tuple[str, str], int]:
-    """Distinct GTFS trip_ids per (route_id, day_type) on the current snapshot.
+def _scheduled_trips_per_service_id(db: Session) -> dict[tuple[str, str], int]:
+    """Distinct current-snapshot trip_ids per `(route_id, service_id)`.
 
-    Returns a dict keyed by (route_id, day_type) where day_type is one of
-    `weekday` / `saturday` / `sunday`. Same semantics as
-    `src/service_delivered.py`: a representative weekday (`tuesday`) plus
-    Saturday and Sunday flags from `Calendar` are the membership filter,
-    so a trip running every weekday is counted once for `weekday`,
-    not five times. Counts both directions — a delivered round-trip is
-    two trips, and missing either direction is a delivery failure.
-
-    `is_current` filters apply to both `Trip` and `Calendar` so the count
-    matches the actual schedule the dashboard is reasoning about.
+    One grouped query; callers pair it with the per-date service-id sets
+    from `scheduled_service_ids_for_date` to total scheduled trips.
+    Counts both directions - a delivered round-trip is two trips.
     """
-    out: dict[tuple[str, str], int] = {}
-    day_type_field_pairs = [
-        ("weekday", Calendar.tuesday),
-        ("saturday", Calendar.saturday),
-        ("sunday", Calendar.sunday),
-    ]
-    for day_type, field in day_type_field_pairs:
-        rows = (
-            db.query(Trip.route_id, func.count(func.distinct(Trip.trip_id)))
-            .join(Calendar, Calendar.service_id == Trip.service_id)
-            .filter(Trip.is_current, Calendar.is_current, field == 1)
-            .group_by(Trip.route_id)
-            .all()
-        )
-        for route_id, count in rows:
-            out[(route_id, day_type)] = int(count or 0)
-    return out
-
-
-def _day_type_counts_in_window(end_date: date_type, days: int) -> dict[str, int]:
-    """Count how many days of each day_type fall in the past `days` days.
-
-    Inclusive of `end_date`. Returns counts keyed by `weekday` / `saturday` /
-    `sunday`. Used to weight per-day_type scheduled trips up to a window
-    total.
-    """
-    counts = {"weekday": 0, "saturday": 0, "sunday": 0}
-    start = end_date - timedelta(days=days - 1)
-    cur = start
-    while cur <= end_date:
-        wd = cur.weekday()
-        if wd == 5:
-            counts["saturday"] += 1
-        elif wd == 6:
-            counts["sunday"] += 1
-        else:
-            counts["weekday"] += 1
-        cur = cur + timedelta(days=1)
-    return counts
+    rows = (
+        db.query(Trip.route_id, Trip.service_id, func.count(func.distinct(Trip.trip_id)))
+        .filter(Trip.is_current)
+        .group_by(Trip.route_id, Trip.service_id)
+        .all()
+    )
+    return {(route_id, service_id): int(count or 0) for route_id, service_id, count in rows}
 
 
 def _scheduled_trips_in_window_by_route(
@@ -3999,15 +3960,33 @@ def _scheduled_trips_in_window_by_route(
 ) -> dict[str, int]:
     """Total scheduled trips per route over the past `days` days.
 
-    `per_day_type[route, dt] * day_type_counts[dt]`, summed across day_types.
-    Single GTFS+Calendar query per day_type (3 total), Python aggregation
-    across the window. Cheap relative to per-day live computes.
+    Date-aware (issue #293): for each date in the window the active
+    service_ids come from `src/gtfs_calendar.py:scheduled_service_ids_for_date`
+    (calendar flag + validity window + calendar_dates exceptions), so a
+    feed carrying two schedule periods counts each date against only the
+    period in force, and calendar_dates-only feeds (SFMTA) resolve
+    correctly. Service-id sets are resolved once per distinct date (not
+    per route) and the trip counts come from a single grouped query.
     """
-    per_day_type = _scheduled_trips_per_day_type(db)
-    day_counts = _day_type_counts_in_window(end_date, days)
+    trips_by_route_service = _scheduled_trips_per_service_id(db)
+    services_by_route: dict[str, dict[str, int]] = defaultdict(dict)
+    for (route_id, service_id), count in trips_by_route_service.items():
+        services_by_route[route_id][service_id] = count
+
+    # How many window dates each service_id is active on.
+    service_day_counts: dict[str, int] = defaultdict(int)
+    start_date = end_date - timedelta(days=days - 1)
+    cur = start_date
+    while cur <= end_date:
+        for service_id in scheduled_service_ids_for_date(db, cur):
+            service_day_counts[service_id] += 1
+        cur += timedelta(days=1)
+
     out: dict[str, int] = {}
-    for (route_id, day_type), trip_count in per_day_type.items():
-        out[route_id] = out.get(route_id, 0) + trip_count * day_counts.get(day_type, 0)
+    for route_id, services in services_by_route.items():
+        total = sum(count * service_day_counts.get(sid, 0) for sid, count in services.items())
+        if total:
+            out[route_id] = total
     return out
 
 
@@ -5210,63 +5189,6 @@ def get_route_bunching_causes(
 # ---------------------------------------------------------------------------
 
 
-_WEEKDAY_TO_CALENDAR_FIELD_NAMES = (
-    "monday",
-    "tuesday",
-    "wednesday",
-    "thursday",
-    "friday",
-    "saturday",
-    "sunday",
-)
-
-
-def _active_service_ids_for_date(db: Session, service_date: date_type) -> set[str]:
-    """Return the set of GTFS service_ids that actually run on `service_date`.
-
-    Mirrors the calendar / calendar_dates resolution rule in
-    `src/service_delivered.py:_scheduled_trip_ids_query`: base service_ids
-    are picked by day-of-week + date-window in `calendar`, minus type-2
-    removals on the date and union type-1 additions on the date.
-
-    Returns a Python set so the caller can filter the Trip query in
-    application code — keeps the SQL small and avoids the subquery
-    plumbing the service_delivered version uses (the trip list per block
-    is small enough that a Python intersect is fine).
-    """
-    service_date_str = service_date.strftime("%Y%m%d")
-    weekday_field = getattr(Calendar, _WEEKDAY_TO_CALENDAR_FIELD_NAMES[service_date.weekday()])
-
-    base_ids = {
-        sid
-        for (sid,) in db.query(Calendar.service_id).filter(
-            Calendar.is_current,
-            weekday_field == 1,
-            Calendar.start_date <= service_date_str,
-            Calendar.end_date >= service_date_str,
-        )
-    }
-    from src.models import CalendarDate
-
-    removed = {
-        sid
-        for (sid,) in db.query(CalendarDate.service_id).filter(
-            CalendarDate.is_current,
-            CalendarDate.date == service_date_str,
-            CalendarDate.exception_type == 2,
-        )
-    }
-    added = {
-        sid
-        for (sid,) in db.query(CalendarDate.service_id).filter(
-            CalendarDate.is_current,
-            CalendarDate.date == service_date_str,
-            CalendarDate.exception_type == 1,
-        )
-    }
-    return (base_ids - removed) | added
-
-
 def _gtfs_seconds_to_eastern_iso(seconds: int | None, service_date: date_type) -> str | None:
     """Convert GTFS seconds-since-service-day-start to an Eastern ISO timestamp.
 
@@ -5379,8 +5301,10 @@ def compute_block_timeline(db: Session, block_id: str, service_date: date_type) 
     Returns the scheduled chain of trips for `(block_id, service_date)`
     in order, each annotated with the observed vehicle_id (if any),
     origin/destination deviation in seconds, and a coarse status. Returns
-    None when no trips exist for the block_id in the current GTFS
-    snapshot — the caller should 404. Returns the chain (with empty
+    None when the block has no trips on that date's active services in the
+    current GTFS snapshot (unknown block_id, no scheduled service that
+    date, or the block's trips run on other services) — the caller
+    should 404. Returns the chain (with empty
     observations) when trips exist but no Runs do — the planning view
     is still useful when no buses have run yet.
 
@@ -5393,21 +5317,14 @@ def compute_block_timeline(db: Session, block_id: str, service_date: date_type) 
     # filter the same block_id pulls 90+ trips because the static feed
     # carries weekday / Saturday / Sunday / holiday variants under the
     # same block_id — a real-world block on any one day chains ~24.
-    active_service_ids = _active_service_ids_for_date(db, service_date)
+    active_service_ids = scheduled_service_ids_for_date(db, service_date)
     base_q = db.query(Trip).filter(Trip.block_id == block_id, Trip.is_current)
+    # An empty active set means no service that day (not "no filter").
     trips = (
         base_q.filter(Trip.service_id.in_(active_service_ids)).all() if active_service_ids else []
     )
     if not trips:
-        # Fallback: surface every trip on the block_id when the calendar
-        # resolver returns nothing (fresh DB without calendar / a service
-        # date outside any calendar window). The chain may include
-        # variants that don't actually run, but a 404 here would hide
-        # legitimate block_ids — return the unfiltered chain so the
-        # caller can still see the planned chain.
-        trips = base_q.all()
-        if not trips:
-            return None
+        return None
 
     trip_ids = [t.trip_id for t in trips]
     sched_endpoints = _scheduled_endpoints_for_trips(db, trip_ids)
@@ -5490,12 +5407,11 @@ def get_route_blocks(db: Session, route_id: str, service_date: date_type) -> dic
     # active on `service_date` so the list matches the day's real
     # dispatch (without this filter, weekday/saturday/sunday variants of
     # the same block all show up regardless of the picked date).
-    active_service_ids = _active_service_ids_for_date(db, service_date)
+    active_service_ids = scheduled_service_ids_for_date(db, service_date)
     route_trips_q = db.query(Trip.trip_id, Trip.block_id).filter(
         Trip.route_id == route_id, Trip.is_current, Trip.block_id.isnot(None)
     )
-    if active_service_ids:
-        route_trips_q = route_trips_q.filter(Trip.service_id.in_(active_service_ids))
+    route_trips_q = route_trips_q.filter(Trip.service_id.in_(active_service_ids))
     route_trips = route_trips_q.all()
     if not route_trips:
         return {
@@ -5516,8 +5432,7 @@ def get_route_blocks(db: Session, route_id: str, service_date: date_type) -> dic
     all_block_trips_q = db.query(Trip.trip_id, Trip.block_id).filter(
         Trip.block_id.in_(block_ids), Trip.is_current
     )
-    if active_service_ids:
-        all_block_trips_q = all_block_trips_q.filter(Trip.service_id.in_(active_service_ids))
+    all_block_trips_q = all_block_trips_q.filter(Trip.service_id.in_(active_service_ids))
     all_block_trips = all_block_trips_q.all()
     full_trips_by_block: dict[str, list[str]] = defaultdict(list)
     for tid, bid in all_block_trips:
@@ -5606,12 +5521,11 @@ def get_active_blocks(db: Session, service_date: date_type, limit: int = 100) ->
     if limit > 500:
         limit = 500
 
-    active_service_ids = _active_service_ids_for_date(db, service_date)
+    active_service_ids = scheduled_service_ids_for_date(db, service_date)
     trips_q = db.query(Trip.trip_id, Trip.block_id, Trip.route_id).filter(
         Trip.is_current, Trip.block_id.isnot(None)
     )
-    if active_service_ids:
-        trips_q = trips_q.filter(Trip.service_id.in_(active_service_ids))
+    trips_q = trips_q.filter(Trip.service_id.in_(active_service_ids))
     trips = trips_q.all()
 
     if not trips:
