@@ -1107,3 +1107,48 @@ def test_shifted_epoch_hold_does_not_mask_a_guard_error(tmp_path, monkeypatch):
     import pipelines.run_daily_batch as rdb
 
     assert _main_with_fake_batch(tmp_path, monkeypatch, _fake) == rdb.EXIT_GUARD_ERROR == 4
+
+
+@pytest.mark.smoke
+def test_resolver_error_on_shifted_date_holds_it_only_for_an_agency_with_epochs(
+    tmp_path, monkeypatch
+):
+    """WMATA (has epochs): a failing resolve of a shifted date skips its aggregation and
+    leaves the eligible target alone; SFMTA (none) keeps the old is_current fallback."""
+    import pipelines.run_daily_batch as rdb
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+
+    def _resolver(d):
+        """Resolve the target; fail on the shifted date."""
+        if d == d8:
+            raise RuntimeError("db unavailable")
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    results = {}
+    for agency in ("wmata", "sfmta"):
+        calls = []
+
+        def _fake_run_pipeline(
+            module, service_date, log_handle, extra_args=None, agency="x", calls=calls
+        ):
+            """Record the call; derive pipelines report the shifted date."""
+            calls.append(service_date)
+            return 0, 0.0, {d9, d8} if module.startswith("pipelines.derive") else set()
+
+        monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+        held = set()
+        with (tmp_path / f"{agency}.log").open("a") as log:
+            rdb.run_batch(
+                [d9],
+                log,
+                agency=agency,
+                snapshot_resolver=_resolver,
+                match_guard=lambda d, c: None,
+                epoch_held=held,
+                has_runs=lambda d: True,
+                housekeeping=False,
+            )
+        results[agency] = (d8 in calls, held)
+    assert results["wmata"] == (False, set())
+    assert results["sfmta"] == (True, set())
