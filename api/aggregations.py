@@ -5,6 +5,7 @@ These functions compute high-level metrics from raw vehicle position data,
 optimized for fast API responses and dashboard visualization.
 """
 
+import logging
 import math
 import time
 from collections import defaultdict
@@ -111,6 +112,8 @@ from src.timezones import utcnow_naive
 # `MAX(system_metrics_daily.computed_at)` once per request -- cheap
 # single-row aggregate -- and a cached entry whose stored stamp doesn't
 # match the current one is treated as a miss regardless of its age.
+logger = logging.getLogger(__name__)
+
 _LIVE_METRICS_TTL_SEC = 3600.0
 # Keyed `(db_identity, service_date_iso)` (NOTES-139 review finding 1) --
 # `db_identity` (`src.ewt._db_identity`) namespaces entries by which
@@ -5653,8 +5656,13 @@ def get_schedule_audit(
     period: str = "all",
     sign: str = "all",
     limit: int = 100,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Return ranked under-/over-padded segments from the diagnostic table.
+
+    ``id_epochs`` (issue #294): rows older than the newest refresh's id era are
+    ignored, and ``daily_trip_count`` divides by the refresh's real (clamped)
+    window length rather than a fixed 30 days.
 
     Reads `route_diagnostic_segment` rows for the requested filters and
     returns one row per (route_id, direction_id, period, from_stop_id,
@@ -5705,6 +5713,9 @@ def get_schedule_audit(
     q = db.query(RouteDiagnosticSegment).filter(
         RouteDiagnosticSegment.period == period,
     )
+    cutoff, lookback_days = _diagnostic_scope(db, id_epochs, SCHEDULE_AUDIT_LOOKBACK_DAYS)
+    if cutoff is not None:
+        q = q.filter(RouteDiagnosticSegment.computed_at >= cutoff)
     if route_id is not None:
         q = q.filter(RouteDiagnosticSegment.route_id == route_id)
     if direction_id is not None:
@@ -5719,7 +5730,7 @@ def get_schedule_audit(
         return {
             "period": period,
             "sign": sign,
-            "lookback_days": SCHEDULE_AUDIT_LOOKBACK_DAYS,
+            "lookback_days": lookback_days,
             "n_rows": 0,
             "segments": [],
         }
@@ -5750,7 +5761,7 @@ def get_schedule_audit(
         # length to get a per-day trip count. Float math (not integer)
         # because routes that don't run every weekday still produce
         # fractional daily averages.
-        daily_trip_count = r.n_observations / SCHEDULE_AUDIT_LOOKBACK_DAYS
+        daily_trip_count = r.n_observations / lookback_days
         # Minutes saved per day if the segment's mean slip were eliminated:
         # per-trip saving (sec) × trips/day ÷ 60. Signed — under-padded
         # rows save positive minutes (eliminating positive slip = less
@@ -5796,7 +5807,7 @@ def get_schedule_audit(
     return {
         "period": period,
         "sign": sign,
-        "lookback_days": SCHEDULE_AUDIT_LOOKBACK_DAYS,
+        "lookback_days": lookback_days,
         "n_rows": len(out_rows),
         "segments": out_rows[:limit],
     }
@@ -5813,16 +5824,19 @@ def diagnostic_window_note(
     """Id-epoch note for the stored ``route_diagnostic_*`` window (issue #294).
 
     The refresh (``pipelines/refresh_route_diagnostic_profile.py``) stores no
-    window dates, so the window is re-derived here: it ran on the Eastern date
-    of the newest ``route_diagnostic_segment.computed_at`` (for ``route_id``
-    when given, else any route; the cross-route and corridor rollups are
-    built from the same rows) over the default 30-day lookback ending the
-    day before. Returns the note block when that window was clamped at an
-    id epoch, else ``None`` (also ``None`` when nothing is materialized).
+    window dates, so the window is re-derived (``src.id_epochs.diagnostic_window``)
+    from the newest ``route_diagnostic_segment.computed_at`` (for ``route_id``
+    when given, else table-wide; the cross-route and corridor rollups are built
+    from the same rows). Returns the note block when that window was clamped at
+    an id epoch, else ``None`` (also ``None`` when nothing is materialized).
+
+    Known limits of deriving instead of storing: a hand-run non-default
+    ``--lookback-days`` is assumed to be the default 30; a ``--route X`` refresh
+    moves the table-wide newest ``computed_at`` to that one route's stamp. (A
+    run that crosses Eastern midnight is not a limit: the refresh stamps every
+    row with one timestamp taken at start.)
     """
-    from src.id_epochs import epoch_note
-    from src.route_diagnostics import default_service_date_range
-    from src.timezones import eastern_date_from_naive_utc
+    from src.id_epochs import diagnostic_window
 
     q = db.query(func.max(RouteDiagnosticSegment.computed_at))
     if route_id is not None:
@@ -5830,8 +5844,31 @@ def diagnostic_window_note(
     computed_at = q.scalar()
     if computed_at is None:
         return None
-    start, end = default_service_date_range(eastern_date_from_naive_utc(computed_at))
-    return epoch_note(id_epochs, start, end)
+    return diagnostic_window(id_epochs, computed_at).note()
+
+
+def _diagnostic_scope(
+    db: Session, id_epochs: tuple[date_type, ...], default_days: int
+) -> tuple[datetime | None, int]:
+    """Return ``(cutoff, effective_days)`` for readers that aggregate across routes.
+
+    ``cutoff`` (``src.id_epochs.diagnostic_era_cutoff``) is the earliest
+    ``computed_at`` still in the newest refresh's id era (``None`` = keep all);
+    ``effective_days`` is the real length of that refresh's window, which is
+    shorter than ``default_days`` when it was clamped at an id epoch.
+    """
+    from src.id_epochs import diagnostic_era_cutoff, diagnostic_window
+
+    cutoff, n_stale = diagnostic_era_cutoff(db, id_epochs)
+    if n_stale:
+        logger.warning(
+            "excluding %d route_diagnostic_segment rows from before the id epoch", n_stale
+        )
+    newest = db.query(func.max(RouteDiagnosticSegment.computed_at)).scalar()
+    if newest is None:
+        return cutoff, default_days
+    w = diagnostic_window(id_epochs, newest)
+    return cutoff, (w.days if w.epoch is not None else default_days)
 
 
 def get_route_diagnostic_profile(
@@ -6194,8 +6231,12 @@ def get_cross_route_segments(
     *,
     period: str = "all",
     limit: int = 100,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Return the ranked cross-route segment diagnostic for the given period.
+
+    ``lookback_days`` reports the real window length: shorter than 30 when the
+    stored refresh was clamped at an id epoch in ``id_epochs`` (issue #294).
 
     Reads ``cross_route_segment_rollup`` rows materialized nightly by
     ``pipelines/refresh_cross_route_segments.py``.  Each row represents a
@@ -6237,6 +6278,7 @@ def get_cross_route_segments(
     if limit > 500:
         limit = 500
 
+    _, lookback_days = _diagnostic_scope(db, id_epochs, CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS)
     rollup_rows = (
         db.query(CrossRouteSegmentRollup)
         .filter(CrossRouteSegmentRollup.period == period)
@@ -6248,7 +6290,7 @@ def get_cross_route_segments(
     if not rollup_rows:
         return {
             "period": period,
-            "lookback_days": CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS,
+            "lookback_days": lookback_days,
             "n_rows": 0,
             "segments": [],
         }
@@ -6290,7 +6332,7 @@ def get_cross_route_segments(
 
     return {
         "period": period,
-        "lookback_days": CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS,
+        "lookback_days": lookback_days,
         "n_rows": len(out),
         "segments": out,
     }
@@ -6413,8 +6455,12 @@ def get_corridor_constituent_segments(
     *,
     corridor_id: int,
     period: str = "all",
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Return per-route stop-pair segments inside a single corridor (NOTES-62).
+
+    ``id_epochs`` (issue #294): rows older than the newest refresh's id era are
+    ignored (a route the refresh dropped keeps old-era stop ids).
 
     For each contributing route in ``corridor_route_membership``, fetches
     the ``route_diagnostic_segment`` rows for that ``(route_id,
@@ -6461,15 +6507,14 @@ def get_corridor_constituent_segments(
         for m in membership
     ]
 
-    rows = (
-        db.query(RouteDiagnosticSegment)
-        .filter(
-            RouteDiagnosticSegment.period == period,
-            or_(*route_conditions),
-        )
-        .order_by(RouteDiagnosticSegment.mean_slip_sec.desc())
-        .all()
+    q = db.query(RouteDiagnosticSegment).filter(
+        RouteDiagnosticSegment.period == period,
+        or_(*route_conditions),
     )
+    cutoff, _ = _diagnostic_scope(db, id_epochs, CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS)
+    if cutoff is not None:
+        q = q.filter(RouteDiagnosticSegment.computed_at >= cutoff)
+    rows = q.order_by(RouteDiagnosticSegment.mean_slip_sec.desc()).all()
 
     if not rows:
         return {"corridor_id": corridor_id, "period": period, "segments": []}

@@ -116,3 +116,77 @@ def test_cross_route_views_carry_note(client, db_session, pinned, level):
     assert body["id_epoch"]["effective_start"] == "2026-12-09"
     pinned([])
     assert client.get(f"/api/segments?level={level}").json()["id_epoch"] is None
+
+
+def test_schedule_audit_uses_clamped_window_and_ignores_stale_routes(client, db_session, pinned):
+    """minutes_per_day divides by the real 11-day window; a pre-epoch-stamped route is excluded."""
+    pinned([EPOCH])
+    _seed_segment(db_session, datetime(2026, 12, 20, 15, 0), route_id="NEW")
+    _seed_segment(db_session, datetime(2026, 12, 8, 15, 0), route_id="OLD")
+    body = client.get("/api/schedule-audit").json()
+    assert body["lookback_days"] == 11
+    assert [r["route_id"] for r in body["segments"]] == ["NEW"]
+    assert body["segments"][0]["daily_trip_count"] == pytest.approx(5 / 11)
+    assert body["id_epoch"]["effective_start"] == "2026-12-09"
+
+
+def test_schedule_audit_without_epochs_is_unchanged(client, db_session, pinned):
+    """No epochs: 30-day divisor, nothing excluded, null note."""
+    pinned([])
+    _seed_segment(db_session, datetime(2026, 12, 20, 15, 0), route_id="NEW")
+    _seed_segment(db_session, datetime(2026, 12, 8, 15, 0), route_id="OLD")
+    body = client.get("/api/schedule-audit").json()
+    assert body["lookback_days"] == 30
+    assert {r["route_id"] for r in body["segments"]} == {"NEW", "OLD"}
+    assert body["id_epoch"] is None
+
+
+def test_cross_route_lookback_days_is_effective_window(client, db_session, pinned):
+    """The cross-route view reports 11 effective days, not 30, when the refresh was clamped."""
+    pinned([EPOCH])
+    _seed_segment(db_session, datetime(2026, 12, 20, 15, 0))
+    assert client.get("/api/segments").json()["lookback_days"] == 11
+    pinned([])
+    assert client.get("/api/segments").json()["lookback_days"] == 30
+
+
+def test_stops_endpoint_returns_only_post_epoch_data(client, db_session, pinned):
+    """Events on both sides of the epoch: the endpoint pools only the post-epoch one."""
+    from src.models import Route, Stop, StopEvent, StopTime, Trip
+
+    pinned([EPOCH])
+    db_session.add_all(
+        [
+            Route(route_id="RX", route_short_name="RX", route_type=3, is_current=True),
+            Trip(trip_id="TX", route_id="RX", direction_id=0, is_current=True),
+            Stop(stop_id="SX", stop_name="X", stop_lat=38.9, stop_lon=-77.0, is_current=True),
+            StopTime(
+                trip_id="TX",
+                stop_id="SX",
+                stop_sequence=1,
+                arrival_time="12:00:00",
+                departure_time="12:00:00",
+                is_current=True,
+            ),
+        ]
+    )
+    for i, d in enumerate((date(2026, 12, 5), date(2026, 12, 15))):
+        db_session.add(
+            StopEvent(
+                service_date=d.isoformat(),
+                trip_id=f"T{i}",
+                route_id="RX",
+                direction_id=0,
+                stop_id="SX",
+                stop_sequence=1,
+                scheduled_arrival_ts=datetime(2026, 12, 15, 17, 0),
+                observed_arrival_ts=datetime(2026, 12, 15, 17, 0),
+                deviation_sec=0,
+                source="proximity",
+                schedule_relationship="SCHEDULED",
+            )
+        )
+    db_session.commit()
+    body = client.get("/api/routes/RX/stops?days=30").json()
+    assert [s["n_observations"] for s in body["stops"]] == [1]
+    assert body["id_epoch"]["effective_start"] == "2026-12-09"

@@ -334,3 +334,43 @@ def test_api_segments_valid_periods(client):
     for period in ("all", "am_peak", "midday", "pm_peak", "evening", "late"):
         resp = client.get(f"/api/segments?period={period}")
         assert resp.status_code == 200, f"Expected 200 for period={period}, got {resp.status_code}"
+
+
+# --- id-epoch stale-era filter (issue #294) ---------------------------------------------
+
+
+def _epoch_seeded(db):
+    """Two post-epoch routes and one route left over from a pre-epoch refresh, same stop pair."""
+    from datetime import datetime
+
+    for rid in ("E1", "E2", "E3"):
+        _make_route(db, rid)
+        seg = _make_diag_segment(db, rid)
+        seg.computed_at = (
+            datetime(2026, 12, 8, 15, 0) if rid == "E3" else datetime(2026, 12, 20, 15, 0)
+        )
+    db.flush()
+
+
+def test_rollup_excludes_pre_epoch_rows_after_the_epoch(db_session):
+    """A route stamped before the epoch no longer contributes once a post-epoch refresh exists."""
+    from datetime import date
+
+    from pipelines.refresh_cross_route_segments import _build_rollup
+
+    _epoch_seeded(db_session)
+    rows = _build_rollup(db_session, "all", id_epochs=(date(2026, 12, 9),))
+    assert [r["n_routes"] for r in rows] == [2]
+    assert {c["route_id"] for c in json.loads(rows[0]["contributing_routes_json"])} == {"E1", "E2"}
+
+
+def test_rollup_keeps_everything_without_epochs_or_before_them(db_session):
+    """No epochs, or an epoch the newest refresh has not passed: nothing is excluded."""
+    from datetime import date
+
+    from pipelines.refresh_cross_route_segments import _build_rollup
+
+    _epoch_seeded(db_session)
+    assert [r["n_routes"] for r in _build_rollup(db_session, "all")] == [3]
+    future = (date(2027, 1, 1),)
+    assert [r["n_routes"] for r in _build_rollup(db_session, "all", id_epochs=future)] == [3]

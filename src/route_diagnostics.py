@@ -57,7 +57,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date as date_type
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -1220,6 +1220,7 @@ def compute_route_diagnostics(
     service_date_range: tuple[date_type, date_type],
     periods: Iterable[str] = ALL_PERIODS,
     id_epochs: tuple[date_type, ...] = (),
+    computed_at: datetime | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Compute all three diagnostic surfaces for one route across periods.
 
@@ -1239,9 +1240,17 @@ def compute_route_diagnostics(
     the canonical stop mapping, segment slip and timepoint behaviour only
     ever see one id era. The clamp lives here, at the single entry point, so
     every stop-keyed sub-computation shares the same effective window.
+    Direction asymmetry is route-level (no stop ids) and keeps the requested
+    window.
+
+    ``computed_at`` stamps every returned row (default: one ``utcnow_naive()``
+    taken per call). A refresh passes one timestamp taken at its start so a run
+    crossing Eastern midnight cannot straddle two windows.
     """
+    requested_range = service_date_range
     start, end = service_date_range
     service_date_range = (clamp_window_start(id_epochs, start, end)[0], end)
+    stamp = computed_at if computed_at is not None else utcnow_naive()
     segments: list[dict[str, Any]] = []
     timepoints: list[dict[str, Any]] = []
     directions: list[dict[str, Any]] = []
@@ -1250,19 +1259,19 @@ def compute_route_diagnostics(
         seg = compute_segment_slip(db, route_id, period, service_date_range)
         for s in seg:
             s["route_id"] = route_id
-            s["computed_at"] = utcnow_naive()
+            s["computed_at"] = stamp
         segments.extend(seg)
 
         tp = compute_timepoint_behavior(db, route_id, period, service_date_range)
         for t in tp:
             t["route_id"] = route_id
-            t["computed_at"] = utcnow_naive()
+            t["computed_at"] = stamp
         timepoints.extend(tp)
 
-        ds = compute_direction_asymmetry(db, route_id, period, service_date_range)
+        ds = compute_direction_asymmetry(db, route_id, period, requested_range)
         for d in ds:
             d["route_id"] = route_id
-            d["computed_at"] = utcnow_naive()
+            d["computed_at"] = stamp
         directions.extend(ds)
 
     return {

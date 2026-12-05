@@ -1068,6 +1068,18 @@ time from `computed_at` plus the config, so there is no schema change. A
 30-day window is whole again 30 days after the epoch; stored route diagnosis
 narratives go stale on the renumber and should be regenerated once around then.
 
+Rows of the `route_diagnostic_*` tables stamped before the newest refresh's id
+era (a route the refresh dropped or failed on keeps its old stamp and old stop
+ids) are **ignored, not deleted**, by every reader that aggregates across routes:
+`refresh_cross_route_segments`, `refresh_corridor_slip`, the schedule audit and
+the corridor drill-down (`src/id_epochs.py:diagnostic_era_cutoff`; the count is
+logged). Eras are judged by window end (Eastern stamp date minus one day), so a
+refresh run on the epoch date itself still counts as old era. The schedule audit
+and `/api/segments` report the real (clamped) window in `lookback_days`. Known
+limits of re-deriving the stored window: a hand-run non-default
+`--lookback-days` is assumed to be 30, and `--route X` moves the table-wide
+newest stamp to that route.
+
 If snapshots exist but none is on a date's side of an epoch (e.g. 12/09
 derived before the new feed is loaded) the date is **held**, never derived
 against `is_current`: no derive and no aggregate — as a target or as a

@@ -53,6 +53,7 @@ import {
 import useAgency, { AGENCY_LABELS, DEFAULT_AGENCY } from '../hooks/useAgency'
 import { apiUrl } from '../utils/apiUrl'
 import IdEpochNote from './IdEpochNote'
+import { noteWindowDays } from '../utils/isoDate'
 import AgencyUnavailable from './AgencyUnavailable'
 import { CHART_MARGIN, SERIES_COLOR } from '../charts/theme'
 import './RouteDiagnosisPanel.css'
@@ -706,6 +707,11 @@ function RouteDiagnosisPanel({ routeId, period }) {
     ((data.segments && data.segments.length > 0) ||
       (data.timepoints && data.timepoints.length > 0))
 
+  // The materialized window is the last 30 days unless the API says it was
+  // clamped at an id epoch (issue #294); then it reports the real length.
+  const windowDays = noteWindowDays(data?.id_epoch) ?? 30
+  const windowInfo = `Slip trajectory and timepoint behavior — materialized from the last ${windowDays} days of stop_events.`
+
   if (unavailable) {
     return (
       <div className="chart-container">
@@ -723,7 +729,7 @@ function RouteDiagnosisPanel({ routeId, period }) {
       <div className="chart-container">
         <h2>
           Diagnosis
-          <InfoTip text="Slip trajectory and timepoint behavior — materialized from the last 30 days of stop_events." />
+          <InfoTip text={windowInfo} />
         </h2>
         <p className="panel-loading-text">Loading diagnostic profile…</p>
       </div>
@@ -755,7 +761,7 @@ function RouteDiagnosisPanel({ routeId, period }) {
     <div className="chart-container">
       <h2>
         Diagnosis
-        <InfoTip text="Slip trajectory and timepoint behavior — materialized from the last 30 days of stop_events." />
+        <InfoTip text={windowInfo} />
       </h2>
 
       <IdEpochNote note={data.id_epoch} />

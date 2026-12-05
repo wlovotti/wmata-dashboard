@@ -1683,14 +1683,17 @@ async def get_schedule_audit_endpoint(
 
     db = _session_for_agency(agency)
     try:
-        return get_schedule_audit(
+        id_epochs = _id_epochs(agency)
+        result = get_schedule_audit(
             db,
             route_id=route_id,
             direction_id=direction_id,
             period=period,
             sign=sign,
             limit=limit,
+            id_epochs=id_epochs,
         )
+        return _with_id_epoch(result, diagnostic_window_note(db, id_epochs))
     finally:
         db.close()
 
@@ -1763,7 +1766,10 @@ async def get_segments(
         note = diagnostic_window_note(db, _id_epochs(agency))
         if level == "corridor":
             return _with_id_epoch(get_corridor_rollup(db, period=period, limit=limit), note)
-        return _with_id_epoch(get_cross_route_segments(db, period=period, limit=limit), note)
+        return _with_id_epoch(
+            get_cross_route_segments(db, period=period, limit=limit, id_epochs=_id_epochs(agency)),
+            note,
+        )
     finally:
         db.close()
 
@@ -1805,7 +1811,9 @@ async def get_corridor_segments(
         if not db.query(Corridor).filter_by(corridor_id=corridor_id).first():
             raise HTTPException(status_code=404, detail="Corridor not found")
         return _with_id_epoch(
-            get_corridor_constituent_segments(db, corridor_id=corridor_id, period=period),
+            get_corridor_constituent_segments(
+                db, corridor_id=corridor_id, period=period, id_epochs=_id_epochs(agency)
+            ),
             diagnostic_window_note(db, _id_epochs(agency)),
         )
     finally:

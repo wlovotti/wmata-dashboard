@@ -33,7 +33,9 @@ from datetime import datetime
 
 from dotenv import load_dotenv
 
+from src.agency_config import load_agency_config
 from src.database import get_session
+from src.id_epochs import diagnostic_era_cutoff
 from src.models import CrossRouteSegmentRollup, Route, RouteDiagnosticSegment
 from src.route_diagnostics import ALL_PERIODS
 from src.timezones import utcnow_naive
@@ -45,7 +47,7 @@ MIN_ROUTES_PER_PAIR = 2
 _NAMED_PERIODS = ("am_peak", "midday", "pm_peak", "evening", "late")
 
 
-def _build_rollup(db, period: str) -> list[dict]:
+def _build_rollup(db, period: str, id_epochs: tuple = ()) -> list[dict]:
     """Aggregate route_diagnostic_segment rows by stop-pair for one period.
 
     Returns a list of dicts shaped for upsert into `cross_route_segment_rollup`.
@@ -60,13 +62,23 @@ def _build_rollup(db, period: str) -> list[dict]:
     Args:
         db: SQLAlchemy session.
         period: One of the values in ``ALL_PERIODS``.
+        id_epochs: The agency's id epochs. Source rows stamped before the newest
+            refresh's id era (routes the refresh dropped or failed on) are
+            ignored, never deleted (issue #294).
 
     Returns:
         List of rollup row dicts.
     """
-    seg_rows = (
-        db.query(RouteDiagnosticSegment).filter(RouteDiagnosticSegment.period == period).all()
-    )
+    cutoff, n_stale = diagnostic_era_cutoff(db, id_epochs)
+    if n_stale:
+        print(
+            f"refresh_cross_route_segments: ignoring {n_stale} route_diagnostic_segment "
+            "rows from before the id epoch"
+        )
+    seg_q = db.query(RouteDiagnosticSegment).filter(RouteDiagnosticSegment.period == period)
+    if cutoff is not None:
+        seg_q = seg_q.filter(RouteDiagnosticSegment.computed_at >= cutoff)
+    seg_rows = seg_q.all()
 
     # Bulk-load route short names once to avoid N+1 queries.  Stop names are
     # not needed here — they are joined in the API read layer from the current
@@ -98,11 +110,12 @@ def _build_rollup(db, period: str) -> list[dict]:
     # named-period rows already materialized in this pipeline run.
     peak_period_map: dict[tuple[str, str], str | None] = {}
     if period == "all":
-        named_rows = (
-            db.query(RouteDiagnosticSegment)
-            .filter(RouteDiagnosticSegment.period.in_(list(_NAMED_PERIODS)))
-            .all()
+        named_q = db.query(RouteDiagnosticSegment).filter(
+            RouteDiagnosticSegment.period.in_(list(_NAMED_PERIODS))
         )
+        if cutoff is not None:
+            named_q = named_q.filter(RouteDiagnosticSegment.computed_at >= cutoff)
+        named_rows = named_q.all()
         # per-pair-per-named-period: sum(mean_slip_sec * n_observations)
         pair_period_slip: dict[tuple[str, str], dict[str, float]] = defaultdict(
             lambda: defaultdict(float)
@@ -148,7 +161,9 @@ def _build_rollup(db, period: str) -> list[dict]:
     return out
 
 
-def refresh_cross_route_segments(db, period: str | None = None) -> dict[str, int]:
+def refresh_cross_route_segments(
+    db, period: str | None = None, id_epochs: tuple = ()
+) -> dict[str, int]:
     """Rebuild cross_route_segment_rollup for the given period(s).
 
     If ``period`` is None, rebuilds all periods.  Always performs a full
@@ -169,7 +184,7 @@ def refresh_cross_route_segments(db, period: str | None = None) -> dict[str, int
         db.query(CrossRouteSegmentRollup).filter(CrossRouteSegmentRollup.period == p).delete(
             synchronize_session=False
         )
-        rows = _build_rollup(db, p)
+        rows = _build_rollup(db, p, id_epochs)
         if rows:
             db.add_all(
                 [
@@ -213,7 +228,9 @@ def main() -> int:
     db = get_session()
     try:
         t0 = datetime.now()
-        counts = refresh_cross_route_segments(db, period=args.period)
+        counts = refresh_cross_route_segments(
+            db, period=args.period, id_epochs=load_agency_config("wmata").id_epochs
+        )
         db.commit()
         elapsed = (datetime.now() - t0).total_seconds()
         total = sum(counts.values())
