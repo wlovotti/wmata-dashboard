@@ -9,6 +9,7 @@ code change that collector needs.
 
 import os
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -166,6 +167,36 @@ def parse_completeness(raw: dict | None, source: str = "<config>") -> Completene
     return policy
 
 
+def parse_id_epochs(raw, source: str = "<config>") -> tuple[date, ...]:
+    """Build the sorted id-epoch tuple from a YAML ``id_epochs:`` list (None = none).
+
+    Each entry is a service date (agency-local) from which the agency's
+    real-time feeds use a renumbered id space; see
+    ``src.gtfs_versioning.resolve_gtfs_snapshot_for_date``. Entries may be
+    YAML dates or ISO ``YYYY-MM-DD`` strings. Raises ValueError for a
+    non-list or an entry that is not a date, so a typo can never silently
+    disable the guard.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError(f"id_epochs in {source} must be a list of dates, got {raw!r}")
+    epochs = []
+    for item in raw:
+        if isinstance(item, date) and not hasattr(item, "hour"):
+            epochs.append(item)
+        elif isinstance(item, str):
+            try:
+                epochs.append(date.fromisoformat(item))
+            except ValueError:
+                raise ValueError(
+                    f"id_epochs entry {item!r} in {source} is not YYYY-MM-DD"
+                ) from None
+        else:
+            raise ValueError(f"id_epochs entry {item!r} in {source} must be a date (YYYY-MM-DD)")
+    return tuple(sorted(set(epochs)))
+
+
 @dataclass(frozen=True)
 class AgencyConfig:
     """Immutable snapshot of one agency's collection parameters."""
@@ -196,6 +227,9 @@ class AgencyConfig:
     retention: RetentionPolicy = RetentionPolicy()
     # Per-feed gap rule for the data_quality stamp (optional YAML block).
     completeness: CompletenessPolicy = CompletenessPolicy()
+    # Service dates (agency-local, ascending) from which the real-time feeds use
+    # renumbered ids (issue #292); empty = never renumbered.
+    id_epochs: tuple[date, ...] = ()
 
 
 def load_agency_config(name: str) -> AgencyConfig:
@@ -239,6 +273,7 @@ def load_agency_config(name: str) -> AgencyConfig:
         s3_vp_prefix=raw["s3"]["vp_prefix"],
         retention=parse_retention(raw.get("retention"), str(path)),
         completeness=parse_completeness(raw.get("completeness"), str(path)),
+        id_epochs=parse_id_epochs(raw.get("id_epochs"), str(path)),
     )
 
 

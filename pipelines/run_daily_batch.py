@@ -104,7 +104,11 @@ from dotenv import load_dotenv
 from src.agency_config import load_agency_config, resolve_agency_db_url
 from src.database import get_session
 from src.date_ranges import iter_eastern_dates
-from src.gtfs_versioning import SnapshotChoice, resolve_gtfs_snapshot_for_date
+from src.gtfs_versioning import (
+    REASON_NO_EPOCH_ELIGIBLE,
+    SnapshotChoice,
+    resolve_gtfs_snapshot_for_date,
+)
 from src.models import Route, Run
 from src.timezones import eastern_today, local_today
 from src.trip_match_rate import DEFAULT_THRESHOLD, TripMatchResult, compute_trip_match_rate
@@ -340,7 +344,9 @@ def make_snapshot_resolver(
         if service_date not in cache:
             db = get_session(db_url=resolve_agency_db_url(cfg))
             try:
-                cache[service_date] = resolve_gtfs_snapshot_for_date(db, service_date, cfg.timezone)
+                cache[service_date] = resolve_gtfs_snapshot_for_date(
+                    db, service_date, cfg.timezone, id_epochs=cfg.id_epochs
+                )
             finally:
                 db.close()
         return cache[service_date]
@@ -352,22 +358,31 @@ def resolve_choice_logged(
     resolver: Callable[[date_type], SnapshotChoice | None],
     service_date: date_type,
     log_handle,
+    hold_on_error: bool = False,
 ) -> SnapshotChoice | None:
     """Resolve one date's GTFS snapshot via ``resolver`` and log the choice.
 
     A resolver error is logged loudly and returns None, which means
     "fall back to ``is_current``" — the pre-#258 behaviour — rather than
     aborting the date; the per-date match-rate guard in `run_batch` still
-    catches the collapse a wrong schedule would produce.
+    catches the collapse a wrong schedule would produce. With
+    ``hold_on_error`` (agencies with GTFS id epochs, issue #292) that
+    fallback is unsafe — ``is_current`` may be on the wrong side of an
+    epoch and could pair real-time ids with the wrong static feed — so the
+    error returns a ``REASON_NO_EPOCH_ELIGIBLE`` choice, which `run_batch`
+    holds.
     """
     try:
         choice = resolver(service_date)
     except Exception as exc:
         log_handle.write(
             f"WARN gtfs_snapshot: resolution failed for {service_date.isoformat()} "
-            f"({exc!r}) — falling back to is_current\n"
+            f"({exc!r}) — "
+            f"{'holding the date (agency has GTFS id epochs)' if hold_on_error else 'falling back to is_current'}\n"
         )
         log_handle.flush()
+        if hold_on_error:
+            return SnapshotChoice(None, None, REASON_NO_EPOCH_ELIGIBLE)
         return None
     if choice is None:
         return None
@@ -453,7 +468,9 @@ def make_match_guard(
             choice = SnapshotChoice(None, None, IS_CURRENT_FALLBACK_REASON)
         db = get_session(db_url=resolve_agency_db_url(cfg))
         try:
-            return compute_trip_match_rate(db, service_date, cfg.timezone, snapshot_choice=choice)
+            return compute_trip_match_rate(
+                db, service_date, cfg.timezone, snapshot_choice=choice, id_epochs=cfg.id_epochs
+            )
         finally:
             db.close()
 
@@ -676,13 +693,14 @@ def run_batch(
         snapshot_resolver = make_snapshot_resolver(agency)
     if match_guard is None and not dry_run:
         match_guard = make_match_guard(agency)
+    hold_on_error = bool(load_agency_config(agency).id_epochs)
     choices: dict[date_type, SnapshotChoice | None] = {}
 
     def _choice_for(service_date: date_type) -> SnapshotChoice | None:
         """Resolve (once per batch) and log the date's GTFS snapshot."""
         if service_date not in choices:
             choices[service_date] = resolve_choice_logged(
-                snapshot_resolver, service_date, log_handle
+                snapshot_resolver, service_date, log_handle, hold_on_error=hold_on_error
             )
         return choices[service_date]
 
@@ -692,9 +710,17 @@ def run_batch(
 
     def _collapsed(service_date: date_type) -> bool:
         """Run the pre-derive match-rate guard; True means skip this date."""
+        choice = _choice_for(service_date)
+        if choice is not None and choice.no_eligible_snapshot:
+            log_handle.write(
+                f"HOLD {service_date.isoformat()}: no loaded GTFS snapshot is on its side of "
+                "the agency's id epoch (config/agencies/<agency>.yaml id_epochs; issue #292) "
+                "— load the matching GTFS feed, then re-run.\n"
+            )
+            log_handle.flush()
+            return True
         if dry_run or match_guard is None:
             return False
-        choice = _choice_for(service_date)
         try:
             result = match_guard(service_date, choice)
         except Exception as exc:

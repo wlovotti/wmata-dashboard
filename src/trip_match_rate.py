@@ -49,6 +49,7 @@ def compute_trip_match_rate(
     service_date: date_type,
     tz_name: str,
     snapshot_choice: SnapshotChoice | None = None,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> TripMatchResult:
     """Compute the feed-trip_id ∩ scheduled-GTFS-trip_id match rate for one service date.
 
@@ -92,15 +93,21 @@ def compute_trip_match_rate(
     choice = (
         snapshot_choice
         if snapshot_choice is not None
-        else resolve_gtfs_snapshot_for_date(session, service_date, tz_name)
+        else resolve_gtfs_snapshot_for_date(session, service_date, tz_name, id_epochs=id_epochs)
     )
-    scheduled = {
-        row[0]
-        for row in session.query(Trip.trip_id)
-        .filter(gtfs_version_filter(Trip, choice.override_id))
-        .distinct()
-        .all()
-    }
+    # Nothing eligible under the id-epoch guard (#292): the date has no valid
+    # schedule, so it reads as a total mismatch rather than matching is_current.
+    scheduled = (
+        set()
+        if choice.no_eligible_snapshot
+        else {
+            row[0]
+            for row in session.query(Trip.trip_id)
+            .filter(gtfs_version_filter(Trip, choice.override_id))
+            .distinct()
+            .all()
+        }
+    )
     matched = observed & scheduled
     return TripMatchResult(
         observed_count=len(observed),

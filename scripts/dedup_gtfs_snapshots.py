@@ -300,7 +300,12 @@ def group_snapshots(snaps: list[Snapshot], key: Callable[[Snapshot], tuple]) -> 
 
 
 def check_resolution(
-    session: Session, groups: list[Group], tz_name: str, start: date, end: date
+    session: Session,
+    groups: list[Group],
+    tz_name: str,
+    start: date,
+    end: date,
+    id_epochs: tuple[date, ...] = (),
 ) -> None:
     """Set ``resolution_problem`` on any group whose de-dup changes a date's resolved content.
 
@@ -320,9 +325,11 @@ def check_resolution(
         """First date whose resolved content changes with ``excluded`` removed, or None."""
         d = start
         while d <= end:
-            before = resolve_gtfs_snapshot_for_date(session, d, tz_name).snapshot_id
+            before = resolve_gtfs_snapshot_for_date(
+                session, d, tz_name, id_epochs=id_epochs
+            ).snapshot_id
             after = resolve_gtfs_snapshot_for_date(
-                session, d, tz_name, exclude_snapshot_ids=excluded
+                session, d, tz_name, exclude_snapshot_ids=excluded, id_epochs=id_epochs
             ).snapshot_id
             if content_of.get(before, before) != content_of.get(after, after):
                 return f"{d} resolves to snapshot {before} now but {after} after the de-dup"
@@ -653,7 +660,7 @@ def run(args, session: Session, log: Callable[[str], None] = print) -> int:
     today = local_today(cfg.timezone)
     start = date.fromisoformat(first) if first else today
     end = max(today, last_scheduled_date(session) or today)
-    check_resolution(session, groups, cfg.timezone, start, end)
+    check_resolution(session, groups, cfg.timezone, start, end, cfg.id_epochs)
     session.rollback()
 
     total_bytes = 0.0

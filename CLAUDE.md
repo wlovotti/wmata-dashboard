@@ -102,7 +102,11 @@ cd frontend && npm run lint && npm test && npm run build         # frontend gate
   `is_current=True` — except per-service-date pipelines, which take
   `gtfs_version_filter(model, gtfs_snapshot_id)`; `run_daily_batch.py`
   passes the snapshot `src/gtfs_versioning.py:resolve_gtfs_snapshot_for_date`
-  picks for each date (issue #258). Refresh only via
+  picks for each date (issue #258). `id_epochs` in
+  `config/agencies/<agency>.yaml` (WMATA `2026-12-09`, the id
+  renumbering) keeps a snapshot loaded on or after an epoch from
+  serving earlier dates and vice versa; with none eligible the date is
+  held, never derived against `is_current` (issue #292). Refresh only via
   `scripts/reload_gtfs_complete.py` (single transaction,
   all-or-nothing rollback; archives the zip to S3 `gtfs-archive/` first
   and skips unchanged feeds).

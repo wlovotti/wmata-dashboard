@@ -18,6 +18,7 @@ from src.gtfs_versioning import (
     REASON_FALLBACK_CURRENT,
     REASON_FALLBACK_LOADED_BY,
     REASON_FALLBACK_OLDEST,
+    REASON_NO_EPOCH_ELIGIBLE,
     SnapshotChoice,
     resolve_gtfs_snapshot_for_date,
 )
@@ -739,3 +740,207 @@ def test_compute_bunching_cli_threads_snapshot_into_the_computation(db_session, 
         db_session, ["R"], [date(2026, 9, 12)], gtfs_snapshot_id=19
     )
     assert seen == [19]
+
+
+# ---------------------------------------------------------------------------
+# Id-epoch guard (issue #292): a renumbered feed never serves earlier dates
+# ---------------------------------------------------------------------------
+
+EPOCH = date(2026, 12, 9)
+
+
+def _seed_id_epoch(session, with_old: bool = True, with_new: bool = True) -> None:
+    """Seed the 2026-12 WMATA shape: old feed (30) plus a renumbered feed (31).
+
+    The new feed's calendar starts 12/02 (a week before the id switch, as in
+    the QA build) but it is loaded 2026-12-10, after the 2026-12-09 epoch.
+    """
+    if with_old:
+        session.add(_snapshot(30, datetime(2026, 12, 1, 15, 0)))
+    if with_new:
+        session.add(_snapshot(31, datetime(2026, 12, 10, 16, 0)))
+    session.flush()
+    if with_old:
+        session.add(_calendar(30, "20261101", "20261212", is_current=not with_new))
+    if with_new:
+        session.add(_calendar(31, "20261202", "20261231", is_current=True))
+    session.commit()
+
+
+@pytest.mark.smoke
+def test_without_epochs_the_newer_covering_snapshot_wins_a_pre_switch_date(db_session):
+    """Baseline (the bug): with no epochs the renumbered feed serves 12/05."""
+    _seed_id_epoch(db_session)
+
+    assert resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5)).snapshot_id == 31
+
+
+@pytest.mark.smoke
+def test_pre_epoch_date_resolves_to_old_snapshot_despite_newer_covering_one(db_session):
+    """12/05 is covered by both; the post-epoch-loaded snapshot 31 is ineligible -> 30."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=(EPOCH,))
+
+    assert choice == SnapshotChoice(30, 31, REASON_COVERS)
+    assert choice.override_id == 30
+
+
+@pytest.mark.smoke
+def test_post_epoch_date_never_falls_back_to_a_pre_epoch_snapshot(db_session):
+    """12/10 is covered by old snapshot 30 (to 12/12) too, but 30 is pre-epoch -> 31."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 10), id_epochs=(EPOCH,))
+
+    assert choice == SnapshotChoice(31, 31, REASON_COVERS)
+    # Not covered by 31 either: still never 30.
+    far = resolve_gtfs_snapshot_for_date(db_session, date(2027, 2, 1), id_epochs=(EPOCH,))
+    assert far.snapshot_id == 31
+    assert far.reason == REASON_FALLBACK_LOADED_BY
+
+
+@pytest.mark.smoke
+def test_epoch_date_itself_is_post_epoch(db_session):
+    """12/09 sits on the new side of the epoch (00:00 local on that date)."""
+    _seed_id_epoch(db_session)
+
+    on_epoch = resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,))
+    day_before = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 8), id_epochs=(EPOCH,))
+    assert on_epoch.snapshot_id == 31
+    assert day_before.snapshot_id == 30
+
+
+@pytest.mark.smoke
+def test_snapshot_load_day_is_compared_agency_local(db_session):
+    """Loaded 12/10 03:00 UTC = 12/09 22:00 Eastern: post-epoch; 12/09 03:00 UTC: pre-epoch."""
+    db_session.add_all(
+        [_snapshot(30, datetime(2026, 12, 1, 15, 0)), _snapshot(31, datetime(2026, 12, 10, 3, 0))]
+    )
+    db_session.flush()
+    db_session.add_all(
+        [
+            _calendar(30, "20261101", "20261231", is_current=False),
+            _calendar(31, "20261101", "20261231", is_current=True),
+        ]
+    )
+    db_session.commit()
+
+    assert resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,)).snapshot_id == 31
+
+    db_session.query(GTFSSnapshot).filter_by(snapshot_id=31).update(
+        {"snapshot_date": datetime(2026, 12, 9, 3, 0)}  # 12/08 22:00 Eastern -> pre-epoch
+    )
+    db_session.commit()
+    # 31 is now on the pre-epoch side, so it (the newer) serves 12/08 ...
+    before = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 8), id_epochs=(EPOCH,))
+    assert before.snapshot_id == 31
+    # ... and neither snapshot is post-epoch, so 12/09 has nothing eligible.
+    after = resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,))
+    assert after.reason == REASON_NO_EPOCH_ELIGIBLE
+
+
+@pytest.mark.smoke
+def test_no_eligible_snapshot_is_a_distinct_unsafe_outcome(db_session):
+    """Post-epoch date before the new feed is loaded -> NO_EPOCH_ELIGIBLE, not snapshot 30."""
+    _seed_id_epoch(db_session, with_new=False)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 10), id_epochs=(EPOCH,))
+
+    assert choice.reason == REASON_NO_EPOCH_ELIGIBLE
+    assert choice.snapshot_id is None
+    assert choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_pre_epoch_date_with_only_a_post_epoch_snapshot_is_ineligible(db_session):
+    """Only the renumbered feed is loaded: 12/05 must not be served by it."""
+    _seed_id_epoch(db_session, with_old=False)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=(EPOCH,))
+
+    assert choice.reason == REASON_NO_EPOCH_ELIGIBLE
+    assert choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_agency_without_epochs_is_unchanged(db_session):
+    """Empty epochs (SFMTA) resolve exactly as before."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=())
+    assert choice == SnapshotChoice(31, 31, REASON_COVERS)
+    assert not choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_multiple_epochs_require_the_same_side_of_each(db_session):
+    """Both snapshots are after 11/01 and 12/05 is too; the 12/09 epoch still splits them."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(
+        db_session, date(2026, 12, 5), id_epochs=(date(2026, 11, 1), EPOCH)
+    )
+    assert choice.snapshot_id == 30
+
+
+@pytest.mark.smoke
+def test_run_batch_holds_a_date_with_no_eligible_snapshot(tmp_path, monkeypatch):
+    """NO_EPOCH_ELIGIBLE dates run no pipeline and are reported as guard-skipped."""
+    held = SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE)
+    captured, log_text = _run_batch_capturing(
+        tmp_path,
+        monkeypatch,
+        [date(2026, 12, 10)],
+        lambda d: held,
+        match_guard=lambda d, choice: pytest.fail("guard must not run for a held date"),
+        expected_failures=0,
+    )
+    assert captured == []
+    assert "SKIP all pipelines for 2026-12-10" in log_text
+    assert "id epoch" in log_text
+
+
+@pytest.mark.smoke
+def test_resolver_error_holds_the_date_for_an_agency_with_epochs():
+    """With epochs, a resolver failure must not fall back to is_current."""
+    import io
+
+    from pipelines.run_daily_batch import resolve_choice_logged
+
+    def _boom(d):
+        """Simulate a DB error."""
+        raise RuntimeError("db unavailable")
+
+    log = io.StringIO()
+    choice = resolve_choice_logged(_boom, date(2026, 12, 10), log, hold_on_error=True)
+    assert choice is not None and choice.no_eligible_snapshot
+    assert "holding" in log.getvalue()
+    # Without epochs the old fallback is preserved.
+    assert resolve_choice_logged(_boom, date(2026, 12, 10), io.StringIO()) is None
+
+
+@pytest.mark.smoke
+def test_match_rate_of_a_held_choice_is_zero_not_is_current(db_session):
+    """compute_trip_match_rate with nothing eligible collapses to 0%, never is_current."""
+    from src.models import VehiclePosition
+    from src.trip_match_rate import compute_trip_match_rate
+
+    _seed_id_epoch(db_session, with_new=False)
+    db_session.add(
+        VehiclePosition(
+            trip_id="t1",
+            trip_start_date="20261210",
+            timestamp=datetime(2026, 12, 10, 15, 0),
+            vehicle_id="v1",
+            latitude=38.9,
+            longitude=-77.0,
+        )
+    )
+    db_session.commit()
+
+    result = compute_trip_match_rate(
+        db_session, date(2026, 12, 10), "America/New_York", id_epochs=(EPOCH,)
+    )
+    assert result.rate == 0.0
+    assert result.gtfs_snapshot_id is None

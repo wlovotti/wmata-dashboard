@@ -78,6 +78,7 @@ def check_trip_match_rate(
     service_date: date_type,
     tz_name: str,
     threshold: float = DEFAULT_THRESHOLD,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> TripMatchResult:
     """Compute the match rate and raise loudly if it has collapsed.
 
@@ -85,7 +86,7 @@ def check_trip_match_rate(
     empty result) rather than a failure — a not-yet-replayed date isn't
     a service-change signature, it's just missing data.
     """
-    result = compute_trip_match_rate(session, service_date, tz_name)
+    result = compute_trip_match_rate(session, service_date, tz_name, id_epochs=id_epochs)
     if result.rate is None:
         print(
             f"gtfs_trip_match_canary: agency={agency} date={service_date.isoformat()} "
@@ -165,7 +166,12 @@ def main() -> int:
 
     try:
         check_trip_match_rate(
-            session, args.agency, service_date, cfg.timezone, threshold=args.threshold
+            session,
+            args.agency,
+            service_date,
+            cfg.timezone,
+            threshold=args.threshold,
+            id_epochs=cfg.id_epochs,
         )
     except MatchRateCollapseError as exc:
         print(str(exc), file=sys.stderr)

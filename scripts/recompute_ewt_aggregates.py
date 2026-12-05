@@ -276,9 +276,12 @@ def plan_date(
     plan = DatePlan(service_date=service_date)
     iso = service_date.isoformat()
     try:
-        plan.snapshot_id = resolve_gtfs_snapshot_for_date(
-            db, service_date, cfg.timezone
-        ).override_id
+        choice = resolve_gtfs_snapshot_for_date(
+            db, service_date, cfg.timezone, id_epochs=cfg.id_epochs
+        )
+        if choice.no_eligible_snapshot:
+            raise ValueError("no GTFS snapshot is on this date's side of the agency's id epoch")
+        plan.snapshot_id = choice.override_id
         new_rows = compute_overlay(
             db, service_date, plan.snapshot_id, tz_name=cfg.timezone, agency=cfg.name
         )

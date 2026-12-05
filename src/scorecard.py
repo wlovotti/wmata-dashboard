@@ -572,6 +572,7 @@ def gtfs_snapshots_for_period(
     dates: list[date_type],
     rows: dict[str, dict],
     tz_name: str,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> tuple[dict[str, int | None], list[dict], dict[str, str]]:
     """Resolve each date's GTFS snapshot with the pipelines' rule over the retained snapshots.
 
@@ -600,7 +601,7 @@ def gtfs_snapshots_for_period(
     for d in dates:
         iso = d.isoformat()
         computed_at = (rows.get(iso) or {}).get("computed_at")
-        choice = resolve_gtfs_snapshot_for_date(db, d, tz_name)
+        choice = resolve_gtfs_snapshot_for_date(db, d, tz_name, id_epochs=id_epochs)
         by_date[iso] = choice.snapshot_id
         reason_by_date[iso] = choice.reason
         entry = grouped.setdefault(
@@ -1518,7 +1519,7 @@ def build_agency_section(
     }
 
     snapshot_by_date, feed_versions, reason_by_date = gtfs_snapshots_for_period(
-        db, dates, rows, cfg.timezone
+        db, dates, rows, cfg.timezone, cfg.id_epochs
     )
     bus_ids_cache: dict[int | None, set[str]] = {}
     bus_ids_by_date: dict[str, set[str]] = {}
