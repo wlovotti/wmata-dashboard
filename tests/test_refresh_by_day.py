@@ -704,3 +704,12 @@ def test_epoch_held_date_is_held_with_the_epoch_reason_and_run_exits_3(tmp_path)
         [_run(tmp_path, "wmata", [D1, D2], with_runs={D2})], rerun, force=False, housekeeping=False
     )
     assert rerun.steps_for("wmata", "derive") == [D1]
+
+
+@pytest.mark.smoke
+def test_clean_derive_rc_0_is_done_not_held(tmp_path):
+    """rc 0 (what a batch with only a shifted epoch skip returns) records the date done."""
+    steps = FakeSteps()
+    run = _run(tmp_path, "wmata", [D1])
+    run_refresh([run], steps, force=False, housekeeping=False)
+    assert run.progress.status(D1) == DONE

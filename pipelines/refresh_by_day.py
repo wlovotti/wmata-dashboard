@@ -63,8 +63,8 @@ Failure policy: a hard failure (fetch, VP load, replay, or derive exit 1)
 STOPS that agency for the rest of the run — the other agency continues —
 because failures are almost always systemic and stopping keeps resume
 exact (the failed date is re-selected next run). Its local raw files are
-kept. A held date (``run_daily_batch`` exit 3) is reported and the run
-continues. A date whose match-rate guard could not run (exit 4) is derived
+kept. A held date (``run_daily_batch`` exit 3 match-rate hold, or exit 5
+id-epoch hold, issue #292) is reported and the run continues. A date whose match-rate guard could not run (exit 4) is derived
 and reported as a warning; the run exits non-zero.
 
 trip_update_state: after each derived (or held) date D, state for service

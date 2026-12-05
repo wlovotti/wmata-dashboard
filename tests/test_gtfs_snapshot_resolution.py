@@ -962,7 +962,7 @@ def test_no_eligible_choice_can_never_yield_no_override():
     assert SnapshotChoice(30, 31, REASON_COVERS).override_id == 30
 
 
-def _run_batch_direct(tmp_path, monkeypatch, target_dates, resolver, extra_dates_for):
+def _run_batch_direct(tmp_path, monkeypatch, target_dates, resolver, extra_dates_for, shifted=None):
     """Run run_batch (agency=sfmta) with run_pipeline stubbed; return (calls, log, held, skipped)."""
     import pipelines.run_daily_batch as rdb
 
@@ -984,6 +984,7 @@ def _run_batch_direct(tmp_path, monkeypatch, target_dates, resolver, extra_dates
             match_guard=lambda d, c: None,
             guard_skipped=skipped,
             epoch_held=held,
+            epoch_shifted=shifted,
             has_runs=lambda d: True,
             housekeeping=False,
         )
@@ -1002,16 +1003,19 @@ def test_day_shifted_epoch_held_date_is_not_aggregated_against_is_current(tmp_pa
     }
     derive_modules = {p["module"] for p in PIPELINES if p["depends_on"] is None}
 
+    shifted: set = set()
     calls, log_text, held, skipped = _run_batch_direct(
         tmp_path,
         monkeypatch,
         [d9],
         choices.__getitem__,
         lambda m, d: {d9, d8} if m in derive_modules else set(),
+        shifted=shifted,
     )
     assert all(day != d8 for _, day in calls)
     assert any(day == d9 for _, day in calls)
-    assert held == {d8}
+    assert held == set()  # only a held TARGET may drive exit 5
+    assert shifted == {d8}
     assert skipped == set()  # not a match-rate skip
     assert "SKIP aggregate for 2026-12-08" in log_text
     assert "id epoch" in log_text
@@ -1062,3 +1066,44 @@ def test_main_exit_code_5_when_only_epoch_holds_and_summary_names_them(
     out = capsys.readouterr().out
     assert "epoch-held dates" in out and "2026-12-10" in out
     assert "guard-skipped dates (match-rate collapse, not derived): none" in out
+
+
+def _main_with_fake_batch(tmp_path, monkeypatch, fake_run_batch):
+    """Run run_daily_batch.main() with run_batch replaced; return its exit code."""
+    import pipelines.run_daily_batch as rdb
+
+    monkeypatch.setattr(rdb, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(rdb, "determine_target_dates", lambda **k: [date(2026, 12, 9)])
+    monkeypatch.setattr(rdb, "list_active_route_ids", lambda **k: [])
+    monkeypatch.setattr(rdb, "run_batch", fake_run_batch)
+    monkeypatch.setattr("sys.argv", ["run_daily_batch.py"])
+    return rdb.main()
+
+
+@pytest.mark.smoke
+def test_shifted_epoch_hold_alone_does_not_change_the_exit_code(tmp_path, monkeypatch, capsys):
+    """Clean target + held day-shifted date -> exit 0 (listed in the summary only), which
+    refresh_by_day maps to a derived/done target, not held."""
+
+    def _fake(target_dates, log_handle, epoch_shifted=None, **kwargs):
+        """Phase 2 skipped a shifted date; the target itself was fine."""
+        epoch_shifted.add(date(2026, 12, 8))
+        return 0
+
+    assert _main_with_fake_batch(tmp_path, monkeypatch, _fake) == 0
+    assert "shifted date not aggregated: id epoch" in capsys.readouterr().out
+
+
+@pytest.mark.smoke
+def test_shifted_epoch_hold_does_not_mask_a_guard_error(tmp_path, monkeypatch):
+    """Guard error + held shifted date -> exit 4 (not 5)."""
+
+    def _fake(target_dates, log_handle, guard_errors=None, epoch_shifted=None, **kwargs):
+        """The guard could not run for the target; a shifted date was also held."""
+        guard_errors.add(target_dates[0])
+        epoch_shifted.add(date(2026, 12, 8))
+        return 0
+
+    import pipelines.run_daily_batch as rdb
+
+    assert _main_with_fake_batch(tmp_path, monkeypatch, _fake) == rdb.EXIT_GUARD_ERROR == 4

@@ -1058,8 +1058,9 @@ derived before the new feed is loaded) the date is **held**, never derived
 against `is_current`: no derive and no aggregate — as a target or as a
 day-shifted owl-correction date — and the batch log says `no GTFS snapshot
 on <date>'s side of the id epoch`. `run_daily_batch.py` lists these as
-`epoch-held dates` and exits **5** when they are the only problem (3 if a
-match-rate hold also occurred); `refresh_by_day.py` records the date `held`
+`epoch-held dates` and exits **5** when a *target* date is held and nothing outranks it
+(precedence 1 failure > 3 match-rate hold > 5 > 4 guard error; a held day-shifted date is only
+logged as `shifted date not aggregated: id epoch` and never changes the exit code); `refresh_by_day.py` records the date `held`
 with the epoch reason and rolls up to exit 3 like any held date. A resolver
 error for an agency with epochs holds the date too instead of falling back
 to `is_current`. To clear a hold, load the matching feed (on or after the

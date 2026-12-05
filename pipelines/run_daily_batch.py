@@ -619,6 +619,7 @@ def run_batch(
     has_runs: Callable[[date_type], bool] | None = None,
     guard_errors: set[date_type] | None = None,
     epoch_held: set[date_type] | None = None,
+    epoch_shifted: set[date_type] | None = None,
 ) -> int:
     """Drive all per-date pipelines across every (pipeline, target_date) cell.
 
@@ -650,7 +651,11 @@ def run_batch(
     ``REASON_NO_EPOCH_ELIGIBLE`` (no loaded snapshot on its side of an id
     epoch, or a resolver error for an agency with epochs) is never derived
     or aggregated — as a target in Phase 1, or as a day-shifted date in
-    Phase 2 — and is added to ``epoch_held`` (when passed), separately
+    Phase 2 — but only a held *target* is added to ``epoch_held`` (when
+    passed); it alone drives exit 5. A held day-shifted date is just
+    logged and added to ``epoch_shifted`` (when passed): its own derive
+    will hold it, and it must not make a cleanly derived target look held.
+    Both are kept separately
     from ``guard_skipped`` so the reason is reported as an epoch hold, not
     a match-rate collapse. Not counted as failures.
 
@@ -786,6 +791,7 @@ def run_batch(
     excluded = set(exclude_dates or ())
     skipped_dates: set[date_type] = set(excluded)
     epoch_held_dates: set[date_type] = set()
+    epoch_shifted_dates: set[date_type] = set()
     for service_date in target_dates:
         log_handle.write(f"\n=== derive: service_date={service_date.isoformat()} ===\n")
         log_handle.flush()
@@ -882,7 +888,7 @@ def run_batch(
                 f"{_epoch_hold_message(service_date)}\n"
             )
             log_handle.flush()
-            epoch_held_dates.add(service_date)
+            epoch_shifted_dates.add(service_date)
             continue
         if _shifted_date_unaggregatable(service_date):
             log_handle.write(
@@ -941,6 +947,8 @@ def run_batch(
 
     if epoch_held is not None:
         epoch_held.update(epoch_held_dates)
+    if epoch_shifted is not None:
+        epoch_shifted.update(epoch_shifted_dates)
 
     if not housekeeping:
         log_handle.write("\nSKIP housekeeping (--skip-housekeeping)\n")
@@ -1110,6 +1118,7 @@ def main() -> int:
         guard_skipped: set[date_type] = set()
         guard_errors: set[date_type] = set()
         epoch_held: set[date_type] = set()
+        epoch_shifted: set[date_type] = set()
         failure_count = run_batch(
             target_dates,
             log_handle,
@@ -1120,7 +1129,9 @@ def main() -> int:
             exclude_dates=set(args.exclude_date or ()),
             guard_errors=guard_errors,
             epoch_held=epoch_held,
+            epoch_shifted=epoch_shifted,
         )
+        shifted_str = ",".join(d.isoformat() for d in sorted(epoch_shifted)) or "none"
         epoch_str = ",".join(d.isoformat() for d in sorted(epoch_held)) or "none"
         skipped_str = ",".join(d.isoformat() for d in sorted(guard_skipped)) or "none"
         errors_str = ",".join(d.isoformat() for d in sorted(guard_errors)) or "none"
@@ -1138,9 +1149,18 @@ def main() -> int:
         f"load the matching feed, not derived): {epoch_str}"
     )
     print(
+        "run_daily_batch: shifted date not aggregated: id epoch (day-shifted, not a target; "
+        f"no exit-code effect): {shifted_str}"
+    )
+    print(
         f"run_daily_batch: guard-error dates (check could not run, derived unchecked): {errors_str}"
     )
-    # Exit codes: 0 clean; 1 any pipeline failure; EXIT_GUARD_SKIPS_ONLY (3)
+    # Exit codes, in precedence order: 1 any pipeline failure; 3 (below) any
+    # match-rate-held date; 5 (EXIT_EPOCH_HELD_ONLY, issue #292) any id-epoch-held
+    # TARGET date (a held day-shifted date never counts: it is logged and listed
+    # in the summary only); 4 (EXIT_GUARD_ERROR) the match-rate guard could not
+    # run for >=1 date; else 0. A held date outranks 4 because it was not derived.
+    # Details: EXIT_GUARD_SKIPS_ONLY (3)
     # when every pipeline that ran succeeded but >=1 date was held back by
     # the match-rate guard. The distinct code lets bin/pull-and-derive.sh
     # still run SFMTA trip_update_state cleanup (a held-back date is
