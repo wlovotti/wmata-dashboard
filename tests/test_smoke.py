@@ -2648,6 +2648,25 @@ def _seed_block_with_trips(db_session, *, block_id="BLK_A"):
     ]
     db_session.add_all(routes)
 
+    # `WEEKDAY` runs every day in a wide window: the blocks endpoints treat
+    # an empty active-service set as "no service" (issue #293), so the
+    # service must actually be scheduled on whichever date a test queries.
+    db_session.add(
+        Calendar(
+            service_id="WEEKDAY",
+            monday=1,
+            tuesday=1,
+            wednesday=1,
+            thursday=1,
+            friday=1,
+            saturday=1,
+            sunday=1,
+            start_date="20200101",
+            end_date="20991231",
+            is_current=True,
+        )
+    )
+
     # Three trips on BLK1 in scheduled order, then a fourth on BLK2.
     trip_specs = [
         ("BLK_T1", "BLK1", 0, "Trip 1", "08:00:00", "08:30:00"),
