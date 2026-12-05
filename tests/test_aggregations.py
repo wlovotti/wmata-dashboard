@@ -1539,7 +1539,7 @@ class TestGetRouteContributors:
 
         Creates one Calendar service active for the requested day_type plus
         `trip_count` Trip rows under that service. The contributors path
-        computes scheduled-trips per day_type by `COUNT(DISTINCT trip_id)`,
+        computes scheduled trips per active service by `COUNT(DISTINCT trip_id)`,
         so seeding `trip_count` distinct trip_ids gives a known volume.
         """
         from src.models import Calendar, Trip
@@ -1547,11 +1547,11 @@ class TestGetRouteContributors:
         service_id = f"SVC_{route_id}"
         cal = Calendar(
             service_id=service_id,
-            monday=0,
+            monday=1 if day_type == "weekday" else 0,
             tuesday=1 if day_type == "weekday" else 0,
-            wednesday=0,
-            thursday=0,
-            friday=0,
+            wednesday=1 if day_type == "weekday" else 0,
+            thursday=1 if day_type == "weekday" else 0,
+            friday=1 if day_type == "weekday" else 0,
             saturday=1 if day_type == "saturday" else 0,
             sunday=1 if day_type == "sunday" else 0,
             start_date="20260101",
