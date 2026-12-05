@@ -64,7 +64,10 @@ STOPS that agency for the rest of the run — the other agency continues —
 because failures are almost always systemic and stopping keeps resume
 exact (the failed date is re-selected next run). Its local raw files are
 kept. A held date (``run_daily_batch`` exit 3 match-rate hold, or exit 5
-id-epoch hold, issue #292) is reported and the run continues. A date whose match-rate guard could not run (exit 4) is derived
+id-epoch hold, issue #292) is reported and the run continues. A snapshot
+resolver error for an agency with id epochs (target or day-shifted date) makes
+``run_daily_batch`` exit 1, so it is a hard failure here: the date is recorded
+``failed`` and retried next run (which re-derives it and re-folds the shifted date). A date whose match-rate guard could not run (exit 4) is derived
 and reported as a warning; the run exits non-zero.
 
 trip_update_state: after each derived (or held) date D, state for service

@@ -1061,9 +1061,14 @@ on <date>'s side of the id epoch`. `run_daily_batch.py` lists these as
 `epoch-held dates` and exits **5** when a *target* date is held and nothing outranks it
 (precedence 1 failure > 3 match-rate hold > 5 > 4 guard error; a held day-shifted date is only
 logged as `shifted date not aggregated: id epoch` and never changes the exit code); `refresh_by_day.py` records the date `held`
-with the epoch reason and rolls up to exit 3 like any held date. A resolver
-error for an agency with epochs holds the date too instead of falling back
-to `is_current`. To clear a hold, load the matching feed (on or after the
+with the epoch reason and rolls up to exit 3 like any held date. A snapshot
+*resolver error* (a DB failure, not a missing feed) for an agency with epochs
+is different: the date is never derived or aggregated against `is_current`, and
+the batch counts it as a pipeline **failure** (exit 1, log line `FAIL ... resolver
+error`), for a target date or a day-shifted one, so `refresh_by_day.py` records
+the target `failed` and retries it next run (re-deriving it and re-folding the
+shifted date, which would otherwise keep aggregates lacking its rows). Agencies
+without epochs keep the old fallback to `is_current`. To clear a hold, load the matching feed (on or after the
 epoch for the new side) and rerun; held dates are retried automatically.
 
 **Recovery procedure**, once a real collapse is confirmed (agency,

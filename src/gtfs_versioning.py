@@ -29,6 +29,10 @@ REASON_FALLBACK_CURRENT = "fallback_current"  # only when no snapshot has calend
 # epoch. snapshot_id is None and ``is_current`` would be the WRONG feed, so
 # callers must hold the date, never fall back to is_current.
 REASON_NO_EPOCH_ELIGIBLE = "no_epoch_eligible_snapshot"
+# The resolver itself raised for an agency with id epochs (#292): which side of
+# an epoch is_current is on is unknowable, so the date is held like a no-eligible
+# one, but the cause is a (probably transient) error, not a missing feed.
+REASON_RESOLUTION_ERROR = "resolution_error_held"
 
 
 def gtfs_version_filter(model, gtfs_snapshot_id=None):
@@ -59,7 +63,7 @@ class SnapshotChoice:
             (None if there is none).
         reason: One of ``REASON_COVERS`` / ``REASON_FALLBACK_LOADED_BY`` /
             ``REASON_FALLBACK_OLDEST`` / ``REASON_FALLBACK_CURRENT`` /
-            ``REASON_NO_EPOCH_ELIGIBLE``.
+            ``REASON_NO_EPOCH_ELIGIBLE`` / ``REASON_RESOLUTION_ERROR``.
     """
 
     snapshot_id: int | None
@@ -74,7 +78,16 @@ class SnapshotChoice:
         everywhere else — that would pair the date with the wrong id space,
         so callers must hold the date instead (see ``REASON_NO_EPOCH_ELIGIBLE``).
         """
-        return self.reason == REASON_NO_EPOCH_ELIGIBLE
+        return self.reason in (REASON_NO_EPOCH_ELIGIBLE, REASON_RESOLUTION_ERROR)
+
+    @property
+    def resolution_error(self) -> bool:
+        """True when the resolver raised and ``hold_on_error`` turned that into a hold (#292).
+
+        A subset of ``no_eligible_snapshot`` (same invariants: never
+        ``is_current``, no ``override_id``) with a different cause and remedy.
+        """
+        return self.reason == REASON_RESOLUTION_ERROR
 
     @property
     def is_current(self) -> bool:

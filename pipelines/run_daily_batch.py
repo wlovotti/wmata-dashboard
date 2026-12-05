@@ -105,7 +105,7 @@ from src.agency_config import load_agency_config, resolve_agency_db_url
 from src.database import get_session
 from src.date_ranges import iter_eastern_dates
 from src.gtfs_versioning import (
-    REASON_NO_EPOCH_ELIGIBLE,
+    REASON_RESOLUTION_ERROR,
     SnapshotChoice,
     resolve_gtfs_snapshot_for_date,
 )
@@ -376,9 +376,10 @@ def resolve_choice_logged(
     ``hold_on_error`` (agencies with GTFS id epochs, issue #292) that
     fallback is unsafe — ``is_current`` may be on the wrong side of an
     epoch and could pair real-time ids with the wrong static feed — so the
-    error instead returns a ``REASON_NO_EPOCH_ELIGIBLE`` choice, which
-    `run_batch` holds (never derived or aggregated, in either phase) and
-    which can never be turned into "no override" (``SnapshotChoice.override_id``
+    error instead returns a ``REASON_RESOLUTION_ERROR`` choice, which
+    `run_batch` never derives or aggregates (in either phase), reports as a
+    resolver error (a pipeline failure, so the date is retried), and which
+    can never be turned into "no override" (``SnapshotChoice.override_id``
     raises for it).
     """
     try:
@@ -391,7 +392,7 @@ def resolve_choice_logged(
         )
         log_handle.flush()
         if hold_on_error:
-            return SnapshotChoice(None, None, REASON_NO_EPOCH_ELIGIBLE)
+            return SnapshotChoice(None, None, REASON_RESOLUTION_ERROR)
         return None
     if choice is None:
         return None
@@ -647,9 +648,17 @@ def run_batch(
     date proceeds, and the date is added to ``guard_errors`` (when passed) so
     `main` can exit 4 instead of 0. Not run under ``dry_run``.
 
+    Resolver errors (issue #292): for an agency with id epochs a resolver
+    exception yields a ``REASON_RESOLUTION_ERROR`` choice. It is never
+    derived or aggregated against ``is_current``; a target or day-shifted
+    date with one counts as a pipeline FAILURE (exit 1), so
+    ``refresh_by_day`` records the target ``failed`` and retries it, which
+    re-derives it and re-folds the shifted date. Agencies without epochs
+    keep the ``is_current`` fallback.
+
     Id-epoch holds (issue #292): a date whose resolved choice is
     ``REASON_NO_EPOCH_ELIGIBLE`` (no loaded snapshot on its side of an id
-    epoch, or a resolver error for an agency with epochs) is never derived
+    epoch) is never derived
     or aggregated — as a target in Phase 1, or as a day-shifted date in
     Phase 2 — but only a held *target* is added to ``epoch_held`` (when
     passed); it alone drives exit 5. A held day-shifted date is just
@@ -744,10 +753,17 @@ def run_batch(
     def _epoch_held(service_date: date_type) -> bool:
         """True when no loaded snapshot is on this date's side of an id epoch (#292).
 
+        False for a resolver error (see ``_resolver_error``): a different cause.
+
         Such a date must never reach ``snapshot_args`` / ``is_current``.
         """
         choice = _choice_for(service_date)
-        return choice is not None and choice.no_eligible_snapshot
+        return choice is not None and choice.no_eligible_snapshot and not choice.resolution_error
+
+    def _resolver_error(service_date: date_type) -> bool:
+        """True when the date's resolution raised and ``hold_on_error`` held it (#292)."""
+        choice = _choice_for(service_date)
+        return choice is not None and choice.resolution_error
 
     def _epoch_hold_message(service_date: date_type) -> str:
         """The reason text for an epoch-held date (names the agency's epochs)."""
@@ -798,6 +814,18 @@ def run_batch(
         if service_date in excluded:
             log_handle.write(f"SKIP all pipelines for {service_date.isoformat()} — excluded\n")
             log_handle.flush()
+            continue
+        if _resolver_error(service_date):
+            # Retryable: a failure (exit 1) so the refresh records the date failed
+            # and re-selects it next run. Never derived against is_current.
+            log_handle.write(
+                f"FAIL gtfs_snapshot resolver error: SKIP all pipelines for "
+                f"{service_date.isoformat()} — the snapshot could not be resolved for an "
+                "agency with GTFS id epochs, so the date is not derived (retried next run)\n"
+            )
+            log_handle.flush()
+            skipped_dates.add(service_date)
+            failure_count += 1
             continue
         if _epoch_held(service_date):
             log_handle.write(
@@ -880,6 +908,19 @@ def run_batch(
             return True
 
     for service_date in sorted(all_service_dates - skipped_dates):
+        if _resolver_error(service_date):
+            # A shifted date (owl correction onto N-1) that cannot be re-aggregated
+            # would keep aggregates lacking the new rows, and its own progress is
+            # already done, so nothing would revisit it. Fail the run for the
+            # target: the refresh retries it, re-deriving and re-folding this date.
+            log_handle.write(
+                f"\nFAIL aggregate for {service_date.isoformat()} — resolver error on a "
+                "day-shifted date for an agency with GTFS id epochs; not aggregated against "
+                "is_current. Failing the batch so the target is retried.\n"
+            )
+            log_handle.flush()
+            failure_count += 1
+            continue
         if _epoch_held(service_date):
             # A day-shifted date (owl correction onto N-1) the id-epoch guard
             # leaves with no eligible snapshot: aggregating it would read is_current.
@@ -1155,7 +1196,9 @@ def main() -> int:
     print(
         f"run_daily_batch: guard-error dates (check could not run, derived unchecked): {errors_str}"
     )
-    # Exit codes, in precedence order: 1 any pipeline failure; 3 (below) any
+    # Exit codes, in precedence order: 1 any pipeline failure (including, for an
+    # agency with id epochs, a snapshot RESOLVER ERROR on a target or day-shifted
+    # date: not derived/aggregated, retried next run, never paired with is_current); 3 (below) any
     # match-rate-held date; 5 (EXIT_EPOCH_HELD_ONLY, issue #292) any id-epoch-held
     # TARGET date (a held day-shifted date never counts: it is logged and listed
     # in the summary only); 4 (EXIT_GUARD_ERROR) the match-rate guard could not

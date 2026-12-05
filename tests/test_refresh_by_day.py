@@ -713,3 +713,16 @@ def test_clean_derive_rc_0_is_done_not_held(tmp_path):
     run = _run(tmp_path, "wmata", [D1])
     run_refresh([run], steps, force=False, housekeeping=False)
     assert run.progress.status(D1) == DONE
+
+
+@pytest.mark.smoke
+def test_resolver_error_failure_marks_the_target_failed_and_it_is_retried(tmp_path):
+    """run_daily_batch exit 1 (a resolver error on the target or on a shifted date, #292) is
+    recorded failed, never done/held, and the date is re-derived on the next run."""
+    steps = FakeSteps(derive_rc={("wmata", D1): 1})
+    run = _run(tmp_path, "wmata", [D1])
+    assert run_refresh([run], steps, force=False, housekeeping=False) == EXIT_FAILED
+    assert run.progress.status(D1) == FAILED
+    rerun = FakeSteps()
+    run_refresh([_run(tmp_path, "wmata", [D1])], rerun, force=False, housekeeping=False)
+    assert rerun.steps_for("wmata", "derive") == [D1]

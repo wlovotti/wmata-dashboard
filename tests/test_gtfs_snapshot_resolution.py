@@ -19,6 +19,7 @@ from src.gtfs_versioning import (
     REASON_FALLBACK_LOADED_BY,
     REASON_FALLBACK_OLDEST,
     REASON_NO_EPOCH_ELIGIBLE,
+    REASON_RESOLUTION_ERROR,
     SnapshotChoice,
     resolve_gtfs_snapshot_for_date,
 )
@@ -915,6 +916,7 @@ def test_resolver_error_holds_the_date_for_an_agency_with_epochs():
     log = io.StringIO()
     choice = resolve_choice_logged(_boom, date(2026, 12, 10), log, hold_on_error=True)
     assert choice is not None and choice.no_eligible_snapshot
+    assert choice.resolution_error and choice.reason == REASON_RESOLUTION_ERROR
     assert "holding" in log.getvalue()
     # Without epochs the old fallback is preserved.
     assert resolve_choice_logged(_boom, date(2026, 12, 10), io.StringIO()) is None
@@ -1110,23 +1112,16 @@ def test_shifted_epoch_hold_does_not_mask_a_guard_error(tmp_path, monkeypatch):
 
 
 @pytest.mark.smoke
-def test_resolver_error_on_shifted_date_holds_it_only_for_an_agency_with_epochs(
-    tmp_path, monkeypatch
-):
-    """WMATA (has epochs): a failing resolve of a shifted date skips its aggregation and
-    leaves the eligible target alone; SFMTA (none) keeps the old is_current fallback."""
+def test_resolver_error_policy_per_agency_and_phase(tmp_path, monkeypatch):
+    """Resolver error: WMATA (epochs) fails the run for a shifted date (target retried) and
+    for a target date, never aggregating against is_current; SFMTA keeps the old fallback.
+    A genuine no-eligible shifted date stays exit-code neutral. Causes are named correctly."""
     import pipelines.run_daily_batch as rdb
 
     d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
 
-    def _resolver(d):
-        """Resolve the target; fail on the shifted date."""
-        if d == d8:
-            raise RuntimeError("db unavailable")
-        return SnapshotChoice(31, 31, REASON_COVERS)
-
-    results = {}
-    for agency in ("wmata", "sfmta"):
+    def _run(agency, resolver, targets):
+        """Run run_batch with a derive that reports d8 as day-shifted; return the outcome."""
         calls = []
 
         def _fake_run_pipeline(
@@ -1137,18 +1132,86 @@ def test_resolver_error_on_shifted_date_holds_it_only_for_an_agency_with_epochs(
             return 0, 0.0, {d9, d8} if module.startswith("pipelines.derive") else set()
 
         monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
-        held = set()
-        with (tmp_path / f"{agency}.log").open("a") as log:
-            rdb.run_batch(
-                [d9],
+        held, shifted = set(), set()
+        path = tmp_path / f"{agency}-{len(list(tmp_path.iterdir()))}.log"
+        with path.open("a") as log:
+            failures = rdb.run_batch(
+                targets,
                 log,
                 agency=agency,
-                snapshot_resolver=_resolver,
+                snapshot_resolver=resolver,
                 match_guard=lambda d, c: None,
                 epoch_held=held,
+                epoch_shifted=shifted,
                 has_runs=lambda d: True,
                 housekeeping=False,
             )
-        results[agency] = (d8 in calls, held)
-    assert results["wmata"] == (False, set())
-    assert results["sfmta"] == (True, set())
+        return failures, calls, held, shifted, path.read_text()
+
+    def _shifted_boom(d):
+        """Resolve the target; raise for the shifted date."""
+        if d == d8:
+            raise RuntimeError("db unavailable")
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    # WMATA, shifted-date resolver error: failure, shifted date never aggregated,
+    # the (eligible) target's own pipelines still ran, no epoch-hold reporting.
+    failures, calls, held, shifted, log = _run("wmata", _shifted_boom, [d9])
+    assert failures == 1
+    assert d8 not in calls and d9 in calls
+    assert held == set() and shifted == set()
+    assert "resolver error" in log and "no GTFS snapshot on" not in log
+
+    # SFMTA (no epochs): unchanged — falls back to is_current and aggregates d8.
+    failures, calls, held, shifted, log = _run("sfmta", _shifted_boom, [d9])
+    assert failures == 0 and d8 in calls and held == set()
+
+    # WMATA, target resolver error: a failure (retryable), not an epoch hold.
+    def _target_boom(d):
+        """Always raise."""
+        raise RuntimeError("db unavailable")
+
+    failures, calls, held, shifted, log = _run("wmata", _target_boom, [d9])
+    assert failures == 1 and calls == [] and held == set()
+    assert "resolver error" in log and "no GTFS snapshot on" not in log
+
+    # WMATA, genuine no-eligible shifted date: neutral (logged + listed only).
+    def _shifted_none(d):
+        """Resolve the target; nothing eligible for the shifted date."""
+        if d == d8:
+            return SnapshotChoice(None, 31, REASON_NO_EPOCH_ELIGIBLE)
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    failures, calls, held, shifted, log = _run("wmata", _shifted_none, [d9])
+    assert failures == 0 and d8 not in calls and held == set() and shifted == {d8}
+    assert "id epoch" in log and "resolver error" not in log
+
+
+@pytest.mark.smoke
+def test_default_resolver_reads_wmata_epochs_from_config(db_session, monkeypatch):
+    """make_snapshot_resolver("wmata") against a populated DB: a pre-epoch date resolves to the
+    pre-epoch snapshot, an on/after-epoch date (no new feed loaded) is no-eligible."""
+    import pipelines.run_daily_batch as rdb
+
+    db_session.add(_snapshot(30, datetime(2026, 12, 1, 15, 0)))
+    db_session.flush()
+    db_session.add(_calendar(30, "20261101", "20261231", is_current=True))
+    db_session.commit()
+
+    class _NoClose:
+        """Session proxy whose close() is a no-op so the shared test session survives."""
+
+        def __getattr__(self, name):
+            """Delegate everything else to the test session."""
+            return getattr(db_session, name)
+
+        def close(self):
+            """Keep the shared session open."""
+
+    monkeypatch.setattr(rdb, "get_session", lambda db_url=None: _NoClose())
+    resolver = rdb.make_snapshot_resolver("wmata")
+
+    pre = resolver(date(2026, 12, 5))
+    assert pre.snapshot_id == 30 and pre.reason == REASON_COVERS
+    post = resolver(date(2026, 12, 9))
+    assert post.reason == REASON_NO_EPOCH_ELIGIBLE and post.snapshot_id is None
