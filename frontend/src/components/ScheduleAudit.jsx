@@ -6,6 +6,7 @@ import useAgency, { AGENCY_LABELS, DEFAULT_AGENCY } from '../hooks/useAgency'
 import useWindowDays, { DEFAULT_WINDOW_DAYS, appendWindowParam } from '../hooks/useWindowDays'
 import { apiUrl } from '../utils/apiUrl'
 import AgencyUnavailable from './AgencyUnavailable'
+import IdEpochNote from './IdEpochNote'
 import './ScheduleAudit.css'
 
 /**
@@ -253,6 +254,7 @@ function ScheduleAudit() {
           per-trip slip by the daily trip count, so segments with both a
           large slip and high volume rise to the top.
         </p>
+        <IdEpochNote note={data?.id_epoch} />
 
         <div className="filter-bar audit-filter-row">
           <label className="filter-label-flex">

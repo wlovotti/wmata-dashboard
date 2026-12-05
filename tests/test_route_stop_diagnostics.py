@@ -526,3 +526,54 @@ class TestOTPAndPercentiles:
         assert row["n_observations"] == 10
         # 4/10 on-time
         assert row["otp_pct"] == 0.4
+
+
+class TestIdEpochClamp:
+    """The window start never precedes the latest id epoch on or before today (issue #294)."""
+
+    @staticmethod
+    def _seed_old_and_new_era(db_session) -> str:
+        """Seed one stop with an event 3 days before today and one today; return its stop_id."""
+        stops_by_dir = _seed_minimal_route(db_session, n_stops=2)
+        stop = stops_by_dir[0][0]
+        db_session.add_all(
+            [
+                _make_stop_event(
+                    f"T_{i}",
+                    stop,
+                    1,
+                    direction_id=0,
+                    service_date=(SERVICE_DATE - timedelta(days=offset)).isoformat(),
+                )
+                for i, offset in enumerate((3, 0))
+            ]
+        )
+        db_session.commit()
+        return stop
+
+    @staticmethod
+    def _n_obs(result, stop) -> int:
+        """Observation count for ``stop`` in direction 0."""
+        return next(s for s in result["stops"] if s["stop_id"] == stop and s["direction_id"] == 0)[
+            "n_observations"
+        ]
+
+    def test_epoch_inside_window_drops_pre_epoch_rows(self, db_session):
+        """With an epoch 1 day ago, only today's event (post-epoch) is pooled."""
+        stop = self._seed_old_and_new_era(db_session)
+        epoch = SERVICE_DATE - timedelta(days=1)
+        result = compute_route_stop_diagnostics(db_session, ROUTE, days=30, id_epochs=(epoch,))
+        assert self._n_obs(result, stop) == 1
+
+    def test_no_epochs_pools_everything(self, db_session):
+        """Without epochs (e.g. SFMTA) the whole window is pooled as before."""
+        stop = self._seed_old_and_new_era(db_session)
+        result = compute_route_stop_diagnostics(db_session, ROUTE, days=30)
+        assert self._n_obs(result, stop) == 2
+
+    def test_epoch_after_today_is_ignored(self, db_session):
+        """An epoch still in the future does not touch the window."""
+        stop = self._seed_old_and_new_era(db_session)
+        epoch = SERVICE_DATE + timedelta(days=1)
+        result = compute_route_stop_diagnostics(db_session, ROUTE, days=30, id_epochs=(epoch,))
+        assert self._n_obs(result, stop) == 2

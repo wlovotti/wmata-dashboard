@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import IdEpochNote from './IdEpochNote'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import CorridorMap from './CorridorMap.jsx'
@@ -450,6 +451,8 @@ function SegmentDiagnostic() {
             GTFS reload — see <code>pipelines/refresh_corridors.py</code>.
           </p>
         )}
+
+        <IdEpochNote note={data?.id_epoch} />
 
         <div className="filter-bar segment-level-filter-row">
           <div className="level-toggle" role="tablist" aria-label="Diagnostic level">

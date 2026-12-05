@@ -29,7 +29,9 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from src.agency_config import load_agency_config
 from src.database import get_session
+from src.id_epochs import DIAGNOSTIC_LOOKBACK_DAYS, clamp_window_start
 from src.models import (
     Route,
     RouteDiagnosticDirection,
@@ -42,7 +44,7 @@ from src.route_diagnostics import (
     default_service_date_range,
     fetch_route_timepoint_stops,
 )
-from src.timezones import eastern_today
+from src.timezones import eastern_date_from_naive_utc, utcnow_naive
 
 
 def _list_active_route_ids(db) -> list[str]:
@@ -141,15 +143,28 @@ def refresh_for_route(
     db,
     route_id: str,
     service_date_range: tuple[date_type, date_type],
+    id_epochs: tuple[date_type, ...] = (),
+    computed_at: datetime | None = None,
 ) -> dict[str, int]:
     """Refresh all three diagnostic tables for one `route_id`.
+
+    ``id_epochs`` clamps the window start at the agency's latest id epoch
+    (issue #294; applied inside ``compute_route_diagnostics``).
+    ``computed_at`` is the run-wide row stamp (default: per-call now).
 
     Returns row counts per table, primarily for logging. A route with no
     eligible stop_events in the window will produce all zeros without
     raising — this is the right behavior for routes that drop out of the
     GTFS active set or have purely scheduled-only days.
     """
-    result = compute_route_diagnostics(db, route_id, service_date_range, periods=ALL_PERIODS)
+    result = compute_route_diagnostics(
+        db,
+        route_id,
+        service_date_range,
+        periods=ALL_PERIODS,
+        id_epochs=id_epochs,
+        computed_at=computed_at,
+    )
     timepoint_stop_ids = fetch_route_timepoint_stops(db, route_id)
 
     n_seg = _replace_segments(db, route_id, result["segments"], timepoint_stop_ids)
@@ -164,8 +179,8 @@ def main() -> int:
     parser.add_argument(
         "--lookback-days",
         type=int,
-        default=30,
-        help="Service-date window depth in days (default: 30).",
+        default=DIAGNOSTIC_LOOKBACK_DAYS,
+        help=f"Service-date window depth in days (default: {DIAGNOSTIC_LOOKBACK_DAYS}).",
     )
     parser.add_argument(
         "--route",
@@ -182,11 +197,19 @@ def main() -> int:
     args = parser.parse_args()
 
     load_dotenv()
-    today = eastern_today()
+    # One stamp for every row of the run: the API re-derives the stored window
+    # from it, so it must be taken before any Eastern-midnight crossing.
+    run_started = utcnow_naive()
+    today = eastern_date_from_naive_utc(run_started)
     service_date_range = default_service_date_range(today, days=args.lookback_days)
+    # This pipeline is WMATA-only (default database); its id epochs gate the
+    # window start so segments/timepoints never pool two stop-id eras (#294).
+    id_epochs = load_agency_config("wmata").id_epochs
+    effective_start, epoch = clamp_window_start(id_epochs, *service_date_range)
     print(
         f"refresh_route_diagnostic_profile: window "
-        f"{service_date_range[0].isoformat()}..{service_date_range[1].isoformat()}"
+        f"{effective_start.isoformat()}..{service_date_range[1].isoformat()}"
+        + (f" (clamped at id epoch {epoch.isoformat()})" if epoch else "")
     )
 
     db = get_session()
@@ -201,7 +224,7 @@ def main() -> int:
         started = datetime.now()
         for i, rid in enumerate(route_ids, 1):
             try:
-                counts = refresh_for_route(db, rid, service_date_range)
+                counts = refresh_for_route(db, rid, service_date_range, id_epochs, run_started)
                 db.commit()
                 for k in total:
                     total[k] += counts[k]

@@ -57,13 +57,14 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date as date_type
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.corridor_identity import haversine_meters
+from src.id_epochs import DIAGNOSTIC_LOOKBACK_DAYS, clamp_window_start
 from src.timezones import utcnow_naive
 
 # ---------------------------------------------------------------------------
@@ -209,7 +210,9 @@ LAYOVER_GUARD_MAX_LEAD_SEQ_SPAN = 5
 # ---------------------------------------------------------------------------
 
 
-def default_service_date_range(today: date_type, days: int = 30) -> tuple[date_type, date_type]:
+def default_service_date_range(
+    today: date_type, days: int = DIAGNOSTIC_LOOKBACK_DAYS
+) -> tuple[date_type, date_type]:
     """Return (start, end) inclusive — last `days` Eastern service dates.
 
     Default window of 30 days matches the production data depth and gives
@@ -1218,6 +1221,8 @@ def compute_route_diagnostics(
     route_id: str,
     service_date_range: tuple[date_type, date_type],
     periods: Iterable[str] = ALL_PERIODS,
+    id_epochs: tuple[date_type, ...] = (),
+    computed_at: datetime | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Compute all three diagnostic surfaces for one route across periods.
 
@@ -1231,7 +1236,23 @@ def compute_route_diagnostics(
 
     Each row carries a ``period`` field so the caller can upsert into the
     materialized tables with one (route_id, period) sweep per surface.
+
+    ``id_epochs`` (``AgencyConfig.id_epochs``): the window start is clamped
+    forward to the latest epoch on or before the window end (issue #294), so
+    the canonical stop mapping, segment slip and timepoint behaviour only
+    ever see one id era. The clamp lives here, at the single entry point, so
+    every stop-keyed sub-computation shares the same effective window.
+    Direction asymmetry is route-level (no stop ids) and keeps the requested
+    window.
+
+    ``computed_at`` stamps every returned row (default: one ``utcnow_naive()``
+    taken per call). A refresh passes one timestamp taken at its start so a run
+    crossing Eastern midnight cannot straddle two windows.
     """
+    requested_range = service_date_range
+    start, end = service_date_range
+    service_date_range = (clamp_window_start(id_epochs, start, end)[0], end)
+    stamp = computed_at if computed_at is not None else utcnow_naive()
     segments: list[dict[str, Any]] = []
     timepoints: list[dict[str, Any]] = []
     directions: list[dict[str, Any]] = []
@@ -1240,19 +1261,19 @@ def compute_route_diagnostics(
         seg = compute_segment_slip(db, route_id, period, service_date_range)
         for s in seg:
             s["route_id"] = route_id
-            s["computed_at"] = utcnow_naive()
+            s["computed_at"] = stamp
         segments.extend(seg)
 
         tp = compute_timepoint_behavior(db, route_id, period, service_date_range)
         for t in tp:
             t["route_id"] = route_id
-            t["computed_at"] = utcnow_naive()
+            t["computed_at"] = stamp
         timepoints.extend(tp)
 
-        ds = compute_direction_asymmetry(db, route_id, period, service_date_range)
+        ds = compute_direction_asymmetry(db, route_id, period, requested_range)
         for d in ds:
             d["route_id"] = route_id
-            d["computed_at"] = utcnow_naive()
+            d["computed_at"] = stamp
         directions.extend(ds)
 
     return {

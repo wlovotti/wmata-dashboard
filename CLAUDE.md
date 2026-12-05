@@ -109,7 +109,13 @@ cd frontend && npm run lint && npm test && npm run build         # frontend gate
   held, never derived against `is_current` (issue #292). Refresh only via
   `scripts/reload_gtfs_complete.py` (single transaction,
   all-or-nothing rollback; archives the zip to S3 `gtfs-archive/` first
-  and skips unchanged feeds).
+  and skips unchanged feeds). **Stop- and segment-level windows are
+  clamped at the id epoch** (issue #294): history keeps old stop ids,
+  so for an agency with epochs no such window starts before the latest
+  epoch on or before its end (`src/id_epochs.py:clamp_window_start`);
+  route/system-level metrics are not clamped. Clamped API responses
+  carry an `id_epoch` block (null otherwise), shown by `IdEpochNote`.
+  Any new stop-keyed multi-day window must go through the helper.
 - **Datetime storage is naive UTC**; service-date semantics ("today",
   "last 7 days") are Eastern — use `src/timezones.py`. Never
   `datetime.now()` for date math, never `datetime.fromtimestamp()`

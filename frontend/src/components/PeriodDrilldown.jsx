@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import useWindowDays from '../hooks/useWindowDays'
 import useAgency from '../hooks/useAgency'
 import { apiUrl } from '../utils/apiUrl'
+import IdEpochNote from './IdEpochNote'
 import {
   BarChart,
   Bar,
@@ -371,7 +372,10 @@ function PeriodDrilldown({ routeId, dayType = 'all', period = 'all' }) {
           </p>
         </div>
       ) : (
-        <BunchingCauseBar data={causeData} />
+        <>
+          <IdEpochNote note={causeData?.id_epoch} />
+          <BunchingCauseBar data={causeData} />
+        </>
       )}
     </div>
   )

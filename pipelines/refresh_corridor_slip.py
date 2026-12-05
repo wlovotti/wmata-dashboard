@@ -29,10 +29,11 @@ from __future__ import annotations
 from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
+from src.id_epochs import diagnostic_era_cutoff
 from src.models import CorridorSlipRollup
 
 
-def refresh_corridor_slip(session: Session) -> dict[str, int]:
+def refresh_corridor_slip(session: Session, id_epochs: tuple = ()) -> dict[str, int]:
     """Rebuild the ``corridor_slip_rollup`` table.
 
     Truncates the table then re-aggregates from
@@ -41,6 +42,9 @@ def refresh_corridor_slip(session: Session) -> dict[str, int]:
 
     Args:
         session: SQLAlchemy session bound to the target database.
+        id_epochs: The agency's id epochs. Source segment rows stamped before
+            the newest refresh's id era (routes the refresh dropped or failed
+            on) are ignored, never deleted (issue #294).
 
     Returns:
         Dict with ``input_segments`` (source row count) and
@@ -51,8 +55,20 @@ def refresh_corridor_slip(session: Session) -> dict[str, int]:
         aggregation produces none — a signal that
         ``corridor_route_membership`` is empty or otherwise mis-joined.
     """
+    cutoff, n_stale = diagnostic_era_cutoff(session, id_epochs)
+    if n_stale:
+        print(
+            f"[refresh_corridor_slip] ignoring {n_stale} route_diagnostic_segment "
+            "rows from before the id epoch"
+        )
+    # ``rds.computed_at >= :cutoff`` is skipped (always true) when nothing is excluded.
+    era_params = {"cutoff": cutoff}
     input_count = session.execute(
-        text("SELECT COUNT(*) FROM route_diagnostic_segment")
+        text(
+            "SELECT COUNT(*) FROM route_diagnostic_segment "
+            "WHERE CAST(:cutoff AS TIMESTAMP) IS NULL OR computed_at >= :cutoff"
+        ),
+        era_params,
     ).scalar_one()
 
     session.execute(delete(CorridorSlipRollup))
@@ -99,9 +115,11 @@ def refresh_corridor_slip(session: Session) -> dict[str, int]:
              AND rds.direction_id = crm.direction_id
              AND rds.from_seq >= crm.start_stop_sequence
              AND rds.to_seq   <= crm.end_stop_sequence
+            WHERE CAST(:cutoff AS TIMESTAMP) IS NULL OR rds.computed_at >= :cutoff
             GROUP BY crm.corridor_id, rds.period
             """
-        )
+        ),
+        era_params,
     )
 
     inserted = session.execute(text("SELECT COUNT(*) FROM corridor_slip_rollup")).scalar_one()
@@ -145,12 +163,15 @@ def main() -> None:
     """CLI entrypoint: refresh corridor slip rollup against the configured DB."""
     from dotenv import load_dotenv
 
+    from src.agency_config import load_agency_config
     from src.database import get_session
 
     load_dotenv()
     session = get_session()
     try:
-        counts = refresh_corridor_slip(session=session)
+        counts = refresh_corridor_slip(
+            session=session, id_epochs=load_agency_config("wmata").id_epochs
+        )
         session.commit()
         print(f"[refresh_corridor_slip] {counts}")
     finally:

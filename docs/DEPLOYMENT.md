@@ -1053,6 +1053,38 @@ after the epoch date). `bin/pull-and-derive.sh --skip-gtfs-reload` and the
 loader's `--archive-only` / `--zip-path` (PR #297) let you stage or archive a
 feed without loading it before the epoch.
 
+**Windows are clamped at the epoch (issue #294).** Stop ids, stop_sequence and
+trip_ids change on an id epoch while `stop_events` keeps the old ones, so a
+stop- or segment-level window never starts before the latest epoch on or before
+its end (`src/id_epochs.py`; windows ending before the epoch, and agencies with
+no epochs, are untouched). Clamped: `/api/routes/{id}/stops`,
+`/api/routes/{id}/bunching-causes`, and the route diagnostic profile refresh
+(`pipelines/refresh_route_diagnostic_profile.py`: canonical stop mapping,
+segments, timepoints), which in turn feeds `/api/segments` (stop-pair and
+corridor views) and the corridor drill-down. Responses carry an `id_epoch`
+block (`id_epoch`, `requested_start`, `effective_start`, `window_end`; null when
+not clamped). For the stored profile tables the window is re-derived at read
+time from `computed_at` plus the config, so there is no schema change. A
+30-day window is whole again 30 days after the epoch; stored route diagnosis
+narratives go stale on the renumber and should be regenerated once around then.
+
+Rows of the `route_diagnostic_*` tables stamped before the newest refresh's id
+era (a route the refresh dropped or failed on keeps its old stamp and old stop
+ids) are **ignored, not deleted**, by every reader that aggregates across routes:
+`refresh_cross_route_segments`, `refresh_corridor_slip`, the schedule audit and
+the corridor drill-down (`src/id_epochs.py:diagnostic_era_cutoff`; the count is
+logged). Eras are judged by window end (Eastern stamp date minus one day), so a
+refresh run on the epoch date itself still counts as old era. The schedule audit
+and `/api/segments` report the real (clamped) window in `lookback_days`. Known
+limits of re-deriving the stored window: a hand-run non-default
+`--lookback-days` is assumed to be 30, and `--route X` moves the table-wide
+newest stamp to that route.
+
+The rolled-up tables (`cross_route_segment_rollup`, `corridor_slip_rollup`) are
+read unfiltered. They are fully rebuilt right after the profile refresh, so they
+can hold old-era rows only if the rollup step fails or is skipped after a
+post-epoch profile refresh; the `id_epoch` note would then still say "clamped".
+
 If snapshots exist but none is on a date's side of an epoch (e.g. 12/09
 derived before the new feed is loaded) the date is **held**, never derived
 against `is_current`: no derive and no aggregate — as a target or as a

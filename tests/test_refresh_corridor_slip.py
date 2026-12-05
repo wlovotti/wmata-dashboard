@@ -81,3 +81,49 @@ def test_refresh_corridor_slip_aggregates_from_per_route_segments(
     assert abs(eb.total_weighted_slip_sec - 10800.0) < 1e-6, eb.total_weighted_slip_sec
     assert abs(eb.mean_slip_per_segment_sec - 600.0) < 1e-6
     assert abs(eb.mean_slip_per_observation_sec - 60.0) < 1e-6
+
+
+def test_refresh_corridor_slip_excludes_pre_epoch_rows(pg_session, populate_fixture_gtfs):
+    """FX2 left at a pre-epoch stamp is excluded after the epoch (issue #294); nothing before it."""
+    from datetime import date, datetime
+
+    populate_fixture_gtfs(pg_session, scenario="two_routes_one_corridor")
+    refresh_corridors(session=pg_session, gtfs_snapshot_id=1)
+    fx_ids = {
+        c.corridor_id for c in pg_session.query(Corridor).filter(Corridor.route_set == "FX1,FX2")
+    }
+    stamps = {"FX1": datetime(2026, 12, 20, 15, 0), "FX2": datetime(2026, 12, 8, 15, 0)}
+    for route_id, stamp in stamps.items():
+        pg_session.add(
+            RouteDiagnosticSegment(
+                route_id=route_id,
+                direction_id=0,
+                period="all",
+                from_seq=1,
+                from_stop_id="east_0",
+                to_seq=2,
+                to_stop_id="east_1",
+                mean_slip_sec=60.0,
+                cum_slip_sec=60.0,
+                n_observations=10,
+                is_timepoint=False,
+                computed_at=stamp,
+            )
+        )
+    pg_session.flush()
+
+    def _n_route_dirs():
+        """n_route_directions of the FX 'all' rollup after a refresh."""
+        return (
+            pg_session.query(CorridorSlipRollup)
+            .filter(CorridorSlipRollup.corridor_id.in_(fx_ids), CorridorSlipRollup.period == "all")
+            .one()
+            .n_route_directions
+        )
+
+    refresh_corridor_slip(session=pg_session, id_epochs=(date(2026, 12, 9),))
+    assert _n_route_dirs() == 1
+    refresh_corridor_slip(session=pg_session, id_epochs=(date(2027, 1, 1),))
+    assert _n_route_dirs() == 2
+    refresh_corridor_slip(session=pg_session)
+    assert _n_route_dirs() == 2
