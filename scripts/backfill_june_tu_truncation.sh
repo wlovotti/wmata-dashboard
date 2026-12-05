@@ -216,11 +216,11 @@ load_dotenv(find_dotenv(usecwd=True))
 cfg = load_agency_config("wmata")
 db = get_session(db_url=resolve_agency_db_url(cfg))
 try:
-    c = resolve_gtfs_snapshot_for_date(db, date.fromisoformat(sys.argv[1]), cfg.timezone)
+    c = resolve_gtfs_snapshot_for_date(db, date.fromisoformat(sys.argv[1]), cfg.timezone, id_epochs=cfg.id_epochs)
 finally:
     db.close()
 if c.snapshot_id is None:
-    sys.exit("no usable GTFS snapshot")
+    sys.exit("no usable GTFS snapshot (or none on this date's side of the id epoch)")
 print(c.snapshot_id, c.override_id if c.override_id is not None else "-")
 PY
 )" || { echo "cannot resolve a GTFS snapshot for $d" >&2; return 1; }

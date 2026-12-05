@@ -18,12 +18,21 @@ none of them (WMATA 2026-09-12: 0/9,917 matched against snapshot 20).
 from dataclasses import dataclass
 from datetime import date as date_type
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 # How a snapshot was chosen for a date; logged by callers.
 REASON_COVERS = "covers"
 REASON_FALLBACK_LOADED_BY = "fallback_loaded_by_date"
 REASON_FALLBACK_OLDEST = "fallback_oldest"
 REASON_FALLBACK_CURRENT = "fallback_current"  # only when no snapshot has calendar rows
+# Id-epoch guard (#292): snapshots exist, but none is on the date's side of every
+# epoch. snapshot_id is None and ``is_current`` would be the WRONG feed, so
+# callers must hold the date, never fall back to is_current.
+REASON_NO_EPOCH_ELIGIBLE = "no_epoch_eligible_snapshot"
+# The resolver itself raised for an agency with id epochs (#292): which side of
+# an epoch is_current is on is unknowable, so the date is held like a no-eligible
+# one, but the cause is a (probably transient) error, not a missing feed.
+REASON_RESOLUTION_ERROR = "resolution_error_held"
 
 
 def gtfs_version_filter(model, gtfs_snapshot_id=None):
@@ -53,7 +62,8 @@ class SnapshotChoice:
         current_snapshot_id: The snapshot owning the ``is_current`` rows
             (None if there is none).
         reason: One of ``REASON_COVERS`` / ``REASON_FALLBACK_LOADED_BY`` /
-            ``REASON_FALLBACK_OLDEST`` / ``REASON_FALLBACK_CURRENT``.
+            ``REASON_FALLBACK_OLDEST`` / ``REASON_FALLBACK_CURRENT`` /
+            ``REASON_NO_EPOCH_ELIGIBLE`` / ``REASON_RESOLUTION_ERROR``.
     """
 
     snapshot_id: int | None
@@ -61,8 +71,33 @@ class SnapshotChoice:
     reason: str
 
     @property
+    def no_eligible_snapshot(self) -> bool:
+        """True when the id-epoch guard left no usable snapshot for the date.
+
+        ``snapshot_id`` is None here, which reads as "use ``is_current``"
+        everywhere else — that would pair the date with the wrong id space,
+        so callers must hold the date instead (see ``REASON_NO_EPOCH_ELIGIBLE``).
+        """
+        return self.reason in (REASON_NO_EPOCH_ELIGIBLE, REASON_RESOLUTION_ERROR)
+
+    @property
+    def resolution_error(self) -> bool:
+        """True when the resolver raised and ``hold_on_error`` turned that into a hold (#292).
+
+        A subset of ``no_eligible_snapshot`` (same invariants: never
+        ``is_current``, no ``override_id``) with a different cause and remedy.
+        """
+        return self.reason == REASON_RESOLUTION_ERROR
+
+    @property
     def is_current(self) -> bool:
-        """True when the chosen snapshot is the live ``is_current`` one."""
+        """True when the chosen snapshot is the live ``is_current`` one.
+
+        Always False for a no-eligible choice (#292): it names no snapshot,
+        and ``is_current`` may be on the wrong side of an id epoch.
+        """
+        if self.no_eligible_snapshot:
+            return False
         return self.snapshot_id is None or self.snapshot_id == self.current_snapshot_id
 
     @property
@@ -72,7 +107,16 @@ class SnapshotChoice:
         Returning None for the current snapshot keeps the steady-state
         (no feed boundary) code path byte-for-byte what it was before
         per-date resolution existed.
+
+        Raises ValueError for a no-eligible choice (#292): "no override"
+        would mean ``is_current``, the wrong id space. Callers must hold the
+        date and never ask for its override.
         """
+        if self.no_eligible_snapshot:
+            raise ValueError(
+                "no GTFS snapshot is eligible for this date (id epoch): "
+                "there is no override_id, and is_current must not be used"
+            )
         return None if self.is_current else self.snapshot_id
 
 
@@ -121,11 +165,46 @@ def _snapshots_with_calendar_newest_first(
     ]
 
 
+def _epoch_side(day: date_type, id_epochs: tuple[date_type, ...]) -> int:
+    """Return how many id epochs are on or before ``day`` (its side of every epoch)."""
+    return sum(1 for e in id_epochs if e <= day)
+
+
+def _epoch_eligible(
+    session,
+    candidates: list[int],
+    service_date: date_type,
+    tz_name: str,
+    id_epochs: tuple[date_type, ...],
+) -> list[int]:
+    """Keep the candidates loaded on the same side of every id epoch as ``service_date``.
+
+    A snapshot's side is its ``snapshot_date`` (naive UTC) converted to the
+    agency-local calendar date. Order is preserved.
+    """
+    from src.models import GTFSSnapshot
+
+    tz = ZoneInfo(tz_name)
+    loaded = dict(
+        session.query(GTFSSnapshot.snapshot_id, GTFSSnapshot.snapshot_date)
+        .filter(GTFSSnapshot.snapshot_id.in_(candidates))
+        .all()
+    )
+    want = _epoch_side(service_date, id_epochs)
+    return [
+        sid
+        for sid in candidates
+        if _epoch_side(loaded[sid].replace(tzinfo=ZoneInfo("UTC")).astimezone(tz).date(), id_epochs)
+        == want
+    ]
+
+
 def resolve_gtfs_snapshot_for_date(
     session,
     service_date: date_type,
     tz_name: str = "America/New_York",
     exclude_snapshot_ids: frozenset[int] = frozenset(),
+    id_epochs: tuple[date_type, ...] = (),
 ) -> SnapshotChoice:
     """Pick the GTFS snapshot to derive ``service_date`` against.
 
@@ -162,6 +241,21 @@ def resolve_gtfs_snapshot_for_date(
     de-dup changes no date's resolved content). Costs ~3 small calendar queries per loaded snapshot
     in the worst case — dozens of queries against tables of a few dozen
     rows per snapshot.
+
+    **Id epochs (issue #292).** ``id_epochs`` (``AgencyConfig.id_epochs``;
+    WMATA ``2026-12-09``) are service dates from which the real-time feeds
+    use a renumbered id space. A snapshot and a service date must be on the
+    same side of every epoch: a snapshot loaded (``snapshot_date``,
+    agency-local date) on or after an epoch is never chosen for an earlier
+    service date, and one loaded before it is never chosen for a service
+    date on or after it. The filter applies before all three rules. It
+    assumes the renumbered feed is loaded on or after its epoch date (a
+    load-time proxy: ``feed_start_date`` does not mark the switch and is
+    not recoverable for old snapshots). If snapshots exist but none is
+    eligible (e.g. the epoch date before the new feed is loaded) the result
+    is ``REASON_NO_EPOCH_ELIGIBLE`` with ``snapshot_id=None``; that is NOT
+    "use ``is_current``" — callers must hold the date. With no epochs the
+    behaviour is unchanged.
     """
     from src.gtfs_calendar import scheduled_service_ids_for_date
     from src.models import GTFSSnapshot
@@ -171,6 +265,10 @@ def resolve_gtfs_snapshot_for_date(
     candidates = _snapshots_with_calendar_newest_first(session, frozenset(exclude_snapshot_ids))
     if not candidates:
         return SnapshotChoice(current_id, current_id, REASON_FALLBACK_CURRENT)
+    if id_epochs:
+        candidates = _epoch_eligible(session, candidates, service_date, tz_name, id_epochs)
+        if not candidates:
+            return SnapshotChoice(None, current_id, REASON_NO_EPOCH_ELIGIBLE)
 
     for sid in candidates:
         if scheduled_service_ids_for_date(session, service_date, sid):

@@ -687,3 +687,42 @@ def test_explicit_date_without_vp_source_is_refused(tmp_path, monkeypatch):
     assert plan() == mod.EXIT_USAGE
     runs = plan("--allow-missing-vp")
     assert [r.dates for r in runs] == [[date(2026, 7, 15)]]
+
+
+@pytest.mark.smoke
+def test_epoch_held_date_is_held_with_the_epoch_reason_and_run_exits_3(tmp_path):
+    """Batch exit 5 (id-epoch hold) records held with the epoch reason; same rerun contract."""
+    steps = FakeSteps(derive_rc={("wmata", D1): 5})
+    run = _run(tmp_path, "wmata", [D1, D2])
+    assert run_refresh([run], steps, force=False, housekeeping=True) == EXIT_HELD_ONLY
+    assert run.progress.status(D1) == HELD
+    detail = run.progress.data["dates"][D1.isoformat()]["detail"]
+    assert "id epoch" in detail and "match-rate" not in detail
+    assert steps.excludes[("wmata", D2)] == [D1]
+    rerun = FakeSteps()
+    run_refresh(
+        [_run(tmp_path, "wmata", [D1, D2], with_runs={D2})], rerun, force=False, housekeeping=False
+    )
+    assert rerun.steps_for("wmata", "derive") == [D1]
+
+
+@pytest.mark.smoke
+def test_clean_derive_rc_0_is_done_not_held(tmp_path):
+    """rc 0 (what a batch with only a shifted epoch skip returns) records the date done."""
+    steps = FakeSteps()
+    run = _run(tmp_path, "wmata", [D1])
+    run_refresh([run], steps, force=False, housekeeping=False)
+    assert run.progress.status(D1) == DONE
+
+
+@pytest.mark.smoke
+def test_resolver_error_failure_marks_the_target_failed_and_it_is_retried(tmp_path):
+    """run_daily_batch exit 1 (a resolver error on the target or on a shifted date, #292) is
+    recorded failed, never done/held, and the date is re-derived on the next run."""
+    steps = FakeSteps(derive_rc={("wmata", D1): 1})
+    run = _run(tmp_path, "wmata", [D1])
+    assert run_refresh([run], steps, force=False, housekeeping=False) == EXIT_FAILED
+    assert run.progress.status(D1) == FAILED
+    rerun = FakeSteps()
+    run_refresh([_run(tmp_path, "wmata", [D1])], rerun, force=False, housekeeping=False)
+    assert rerun.steps_for("wmata", "derive") == [D1]

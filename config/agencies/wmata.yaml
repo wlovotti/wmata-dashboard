@@ -51,3 +51,11 @@ retention:
   stop_level_days: 100
   raw_days: 7
   apply_after_refresh: false
+# GTFS id epochs (issue #292, src/gtfs_versioning.py): service dates from which
+# the real-time feeds use a renumbered id space. A GTFS snapshot loaded on or
+# after an epoch is never used for an earlier service date, and vice versa.
+# WMATA's restructured feed took effect in GTFS-RT at 00:00 ET 2026-12-09.
+# Append a date for a future renumbering. Assumes the new static feed is
+# loaded on or after its epoch date.
+id_epochs:
+  - 2026-12-09

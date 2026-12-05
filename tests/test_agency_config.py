@@ -149,3 +149,36 @@ def test_parse_completeness_rejects_bad_values(raw, message):
     """Typos, non-integers (bools included), and empty/out-of-day windows fail loudly."""
     with pytest.raises(ValueError, match=message):
         parse_completeness(raw, "test.yaml")
+
+
+@pytest.mark.smoke
+def test_id_epochs_load_per_agency():
+    """WMATA lists the 2026-12-09 renumbering; SFMTA has none."""
+    from datetime import date
+
+    assert load_agency_config("wmata").id_epochs == (date(2026, 12, 9),)
+    assert load_agency_config("sfmta").id_epochs == ()
+
+
+@pytest.mark.smoke
+def test_parse_id_epochs_accepts_dates_and_iso_strings_sorted():
+    """YAML dates and ISO strings both parse; the result is sorted; None/[] -> ()."""
+    from datetime import date
+
+    from src.agency_config import parse_id_epochs
+
+    assert parse_id_epochs(None) == ()
+    assert parse_id_epochs([]) == ()
+    assert parse_id_epochs(["2027-06-01", date(2026, 12, 9)]) == (
+        date(2026, 12, 9),
+        date(2027, 6, 1),
+    )
+
+
+@pytest.mark.parametrize("raw", ["2026-12-09", ["12/09/2026"], [20261209], [True]])
+def test_parse_id_epochs_rejects_bad_values(raw):
+    """A non-list or non-date entry fails loudly rather than disabling the guard."""
+    from src.agency_config import parse_id_epochs
+
+    with pytest.raises(ValueError, match="id_epochs"):
+        parse_id_epochs(raw, "test.yaml")

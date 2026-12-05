@@ -58,6 +58,7 @@ from dotenv import load_dotenv
 
 from src.agency_config import load_agency_config, resolve_agency_db_url
 from src.database import get_session
+from src.gtfs_versioning import resolve_gtfs_snapshot_for_date
 from src.timezones import local_today
 from src.trip_match_rate import (  # noqa: F401 -- re-exported for callers/tests
     DEFAULT_THRESHOLD,
@@ -78,6 +79,7 @@ def check_trip_match_rate(
     service_date: date_type,
     tz_name: str,
     threshold: float = DEFAULT_THRESHOLD,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> TripMatchResult:
     """Compute the match rate and raise loudly if it has collapsed.
 
@@ -85,7 +87,20 @@ def check_trip_match_rate(
     empty result) rather than a failure — a not-yet-replayed date isn't
     a service-change signature, it's just missing data.
     """
-    result = compute_trip_match_rate(session, service_date, tz_name)
+    if (
+        id_epochs
+        and resolve_gtfs_snapshot_for_date(
+            session, service_date, tz_name, id_epochs=id_epochs
+        ).no_eligible_snapshot
+    ):
+        print(
+            f"gtfs_trip_match_canary: agency={agency} date={service_date.isoformat()} "
+            "-- no loaded GTFS snapshot is on this date's side of the agency's id epoch "
+            f"({', '.join(e.isoformat() for e in id_epochs)}); load the matching feed "
+            "(docs/DEPLOYMENT.md, per-date GTFS snapshot). Not a match-rate collapse."
+        )
+        return TripMatchResult(observed_count=0, matched_count=0, rate=None)
+    result = compute_trip_match_rate(session, service_date, tz_name, id_epochs=id_epochs)
     if result.rate is None:
         print(
             f"gtfs_trip_match_canary: agency={agency} date={service_date.isoformat()} "
@@ -165,7 +180,12 @@ def main() -> int:
 
     try:
         check_trip_match_rate(
-            session, args.agency, service_date, cfg.timezone, threshold=args.threshold
+            session,
+            args.agency,
+            service_date,
+            cfg.timezone,
+            threshold=args.threshold,
+            id_epochs=cfg.id_epochs,
         )
     except MatchRateCollapseError as exc:
         print(str(exc), file=sys.stderr)

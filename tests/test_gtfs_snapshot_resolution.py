@@ -18,6 +18,8 @@ from src.gtfs_versioning import (
     REASON_FALLBACK_CURRENT,
     REASON_FALLBACK_LOADED_BY,
     REASON_FALLBACK_OLDEST,
+    REASON_NO_EPOCH_ELIGIBLE,
+    REASON_RESOLUTION_ERROR,
     SnapshotChoice,
     resolve_gtfs_snapshot_for_date,
 )
@@ -739,3 +741,515 @@ def test_compute_bunching_cli_threads_snapshot_into_the_computation(db_session, 
         db_session, ["R"], [date(2026, 9, 12)], gtfs_snapshot_id=19
     )
     assert seen == [19]
+
+
+# ---------------------------------------------------------------------------
+# Id-epoch guard (issue #292): a renumbered feed never serves earlier dates
+# ---------------------------------------------------------------------------
+
+EPOCH = date(2026, 12, 9)
+
+
+def _seed_id_epoch(session, with_old: bool = True, with_new: bool = True) -> None:
+    """Seed the 2026-12 WMATA shape: old feed (30) plus a renumbered feed (31).
+
+    The new feed's calendar starts 12/02 (a week before the id switch, as in
+    the QA build) but it is loaded 2026-12-10, after the 2026-12-09 epoch.
+    """
+    if with_old:
+        session.add(_snapshot(30, datetime(2026, 12, 1, 15, 0)))
+    if with_new:
+        session.add(_snapshot(31, datetime(2026, 12, 10, 16, 0)))
+    session.flush()
+    if with_old:
+        session.add(_calendar(30, "20261101", "20261212", is_current=not with_new))
+    if with_new:
+        session.add(_calendar(31, "20261202", "20261231", is_current=True))
+    session.commit()
+
+
+@pytest.mark.smoke
+def test_without_epochs_the_newer_covering_snapshot_wins_a_pre_switch_date(db_session):
+    """Baseline (the bug): with no epochs the renumbered feed serves 12/05."""
+    _seed_id_epoch(db_session)
+
+    assert resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5)).snapshot_id == 31
+
+
+@pytest.mark.smoke
+def test_pre_epoch_date_resolves_to_old_snapshot_despite_newer_covering_one(db_session):
+    """12/05 is covered by both; the post-epoch-loaded snapshot 31 is ineligible -> 30."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=(EPOCH,))
+
+    assert choice == SnapshotChoice(30, 31, REASON_COVERS)
+    assert choice.override_id == 30
+
+
+@pytest.mark.smoke
+def test_post_epoch_date_never_falls_back_to_a_pre_epoch_snapshot(db_session):
+    """12/10 is covered by old snapshot 30 (to 12/12) too, but 30 is pre-epoch -> 31."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 10), id_epochs=(EPOCH,))
+
+    assert choice == SnapshotChoice(31, 31, REASON_COVERS)
+    # Not covered by 31 either: still never 30.
+    far = resolve_gtfs_snapshot_for_date(db_session, date(2027, 2, 1), id_epochs=(EPOCH,))
+    assert far.snapshot_id == 31
+    assert far.reason == REASON_FALLBACK_LOADED_BY
+
+
+@pytest.mark.smoke
+def test_epoch_date_itself_is_post_epoch(db_session):
+    """12/09 sits on the new side of the epoch (00:00 local on that date)."""
+    _seed_id_epoch(db_session)
+
+    on_epoch = resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,))
+    day_before = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 8), id_epochs=(EPOCH,))
+    assert on_epoch.snapshot_id == 31
+    assert day_before.snapshot_id == 30
+
+
+@pytest.mark.smoke
+def test_snapshot_load_day_is_compared_agency_local(db_session):
+    """Loaded 12/10 03:00 UTC = 12/09 22:00 Eastern: post-epoch; 12/09 03:00 UTC: pre-epoch."""
+    db_session.add_all(
+        [_snapshot(30, datetime(2026, 12, 1, 15, 0)), _snapshot(31, datetime(2026, 12, 10, 3, 0))]
+    )
+    db_session.flush()
+    db_session.add_all(
+        [
+            _calendar(30, "20261101", "20261231", is_current=False),
+            _calendar(31, "20261101", "20261231", is_current=True),
+        ]
+    )
+    db_session.commit()
+
+    assert resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,)).snapshot_id == 31
+
+    db_session.query(GTFSSnapshot).filter_by(snapshot_id=31).update(
+        {"snapshot_date": datetime(2026, 12, 9, 3, 0)}  # 12/08 22:00 Eastern -> pre-epoch
+    )
+    db_session.commit()
+    # 31 is now on the pre-epoch side, so it (the newer) serves 12/08 ...
+    before = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 8), id_epochs=(EPOCH,))
+    assert before.snapshot_id == 31
+    # ... and neither snapshot is post-epoch, so 12/09 has nothing eligible.
+    after = resolve_gtfs_snapshot_for_date(db_session, EPOCH, id_epochs=(EPOCH,))
+    assert after.reason == REASON_NO_EPOCH_ELIGIBLE
+
+
+@pytest.mark.smoke
+def test_no_eligible_snapshot_is_a_distinct_unsafe_outcome(db_session):
+    """Post-epoch date before the new feed is loaded -> NO_EPOCH_ELIGIBLE, not snapshot 30."""
+    _seed_id_epoch(db_session, with_new=False)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 10), id_epochs=(EPOCH,))
+
+    assert choice.reason == REASON_NO_EPOCH_ELIGIBLE
+    assert choice.snapshot_id is None
+    assert choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_pre_epoch_date_with_only_a_post_epoch_snapshot_is_ineligible(db_session):
+    """Only the renumbered feed is loaded: 12/05 must not be served by it."""
+    _seed_id_epoch(db_session, with_old=False)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=(EPOCH,))
+
+    assert choice.reason == REASON_NO_EPOCH_ELIGIBLE
+    assert choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_agency_without_epochs_is_unchanged(db_session):
+    """Empty epochs (SFMTA) resolve exactly as before."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(db_session, date(2026, 12, 5), id_epochs=())
+    assert choice == SnapshotChoice(31, 31, REASON_COVERS)
+    assert not choice.no_eligible_snapshot
+
+
+@pytest.mark.smoke
+def test_multiple_epochs_require_the_same_side_of_each(db_session):
+    """Both snapshots are after 11/01 and 12/05 is too; the 12/09 epoch still splits them."""
+    _seed_id_epoch(db_session)
+
+    choice = resolve_gtfs_snapshot_for_date(
+        db_session, date(2026, 12, 5), id_epochs=(date(2026, 11, 1), EPOCH)
+    )
+    assert choice.snapshot_id == 30
+
+
+@pytest.mark.smoke
+def test_run_batch_holds_a_date_with_no_eligible_snapshot(tmp_path, monkeypatch):
+    """NO_EPOCH_ELIGIBLE dates run no pipeline and are reported as guard-skipped."""
+    held = SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE)
+    captured, log_text = _run_batch_capturing(
+        tmp_path,
+        monkeypatch,
+        [date(2026, 12, 10)],
+        lambda d: held,
+        match_guard=lambda d, choice: pytest.fail("guard must not run for a held date"),
+        expected_failures=0,
+    )
+    assert captured == []
+    assert "SKIP all pipelines for 2026-12-10" in log_text
+    assert "id epoch" in log_text
+
+
+@pytest.mark.smoke
+def test_resolver_error_fails_the_date_for_an_agency_with_epochs():
+    """With epochs, a resolver failure must not fall back to is_current."""
+    import io
+
+    from pipelines.run_daily_batch import resolve_choice_logged
+
+    def _boom(d):
+        """Simulate a DB error."""
+        raise RuntimeError("db unavailable")
+
+    log = io.StringIO()
+    choice = resolve_choice_logged(_boom, date(2026, 12, 10), log, hold_on_error=True)
+    assert choice is not None and choice.no_eligible_snapshot
+    assert choice.resolution_error and choice.reason == REASON_RESOLUTION_ERROR
+    assert "counting it as a failure so it is retried" in log.getvalue()
+    assert "holding" not in log.getvalue()
+    # Without epochs the old fallback is preserved.
+    assert resolve_choice_logged(_boom, date(2026, 12, 10), io.StringIO()) is None
+
+
+@pytest.mark.smoke
+def test_match_rate_of_a_held_choice_is_zero_not_is_current(db_session):
+    """compute_trip_match_rate with nothing eligible collapses to 0%, never is_current."""
+    from src.models import VehiclePosition
+    from src.trip_match_rate import compute_trip_match_rate
+
+    _seed_id_epoch(db_session, with_new=False)
+    db_session.add(
+        VehiclePosition(
+            trip_id="t1",
+            trip_start_date="20261210",
+            timestamp=datetime(2026, 12, 10, 15, 0),
+            vehicle_id="v1",
+            latitude=38.9,
+            longitude=-77.0,
+        )
+    )
+    db_session.commit()
+
+    result = compute_trip_match_rate(
+        db_session, date(2026, 12, 10), "America/New_York", id_epochs=(EPOCH,)
+    )
+    assert result.rate == 0.0
+    assert result.gtfs_snapshot_id is None
+
+
+@pytest.mark.smoke
+def test_no_eligible_choice_can_never_yield_no_override():
+    """A held choice is not is_current, has no override_id, and cannot become CLI args."""
+    from pipelines.run_daily_batch import snapshot_args
+
+    held = SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE)
+    assert not held.is_current
+    with pytest.raises(ValueError, match="id epoch"):
+        held.override_id  # noqa: B018
+    with pytest.raises(ValueError, match="id epoch"):
+        snapshot_args(held)
+    # Ordinary choices are untouched.
+    assert SnapshotChoice(None, None, REASON_FALLBACK_CURRENT).is_current
+    assert SnapshotChoice(30, 31, REASON_COVERS).override_id == 30
+
+
+def _run_batch_direct(tmp_path, monkeypatch, target_dates, resolver, extra_dates_for, shifted=None):
+    """Run run_batch (agency=sfmta) with run_pipeline stubbed; return (calls, log, held, skipped)."""
+    import pipelines.run_daily_batch as rdb
+
+    calls = []
+
+    def _fake_run_pipeline(module, service_date, log_handle, extra_args=None, agency="wmata"):
+        """Record the call; derive pipelines also report day-shifted dates."""
+        calls.append((module, service_date))
+        return 0, 0.0, extra_dates_for(module, service_date)
+
+    monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+    held, skipped = set(), set()
+    with (tmp_path / "b.log").open("a") as log:
+        rdb.run_batch(
+            target_dates,
+            log,
+            agency="sfmta",
+            snapshot_resolver=resolver,
+            match_guard=lambda d, c: None,
+            guard_skipped=skipped,
+            epoch_held=held,
+            epoch_shifted=shifted,
+            has_runs=lambda d: True,
+            housekeeping=False,
+        )
+    return calls, (tmp_path / "b.log").read_text(), held, skipped
+
+
+@pytest.mark.smoke
+def test_day_shifted_epoch_held_date_is_not_aggregated_against_is_current(tmp_path, monkeypatch):
+    """12/09 derives on the new feed; its owl rows land under 12/08, which is held in Phase 2."""
+    from pipelines.run_daily_batch import PIPELINES
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+    choices = {
+        d9: SnapshotChoice(31, 31, REASON_COVERS),
+        d8: SnapshotChoice(None, 31, REASON_NO_EPOCH_ELIGIBLE),
+    }
+    derive_modules = {p["module"] for p in PIPELINES if p["depends_on"] is None}
+
+    shifted: set = set()
+    calls, log_text, held, skipped = _run_batch_direct(
+        tmp_path,
+        monkeypatch,
+        [d9],
+        choices.__getitem__,
+        lambda m, d: {d9, d8} if m in derive_modules else set(),
+        shifted=shifted,
+    )
+    assert all(day != d8 for _, day in calls)
+    assert any(day == d9 for _, day in calls)
+    assert held == set()  # only a held TARGET may drive exit 5
+    assert shifted == {d8}
+    assert skipped == set()  # not a match-rate skip
+    assert "SKIP aggregate for 2026-12-08" in log_text
+    assert "id epoch" in log_text
+
+
+@pytest.mark.smoke
+def test_epoch_held_target_is_reported_as_an_epoch_hold_not_a_match_rate_failure(
+    tmp_path, monkeypatch
+):
+    """Phase 1 hold: its own set, and the SKIP line names the epoch, not the 90% rule."""
+    d10 = date(2026, 12, 10)
+    calls, log_text, held, skipped = _run_batch_direct(
+        tmp_path,
+        monkeypatch,
+        [d10],
+        lambda d: SnapshotChoice(None, 30, REASON_NO_EPOCH_ELIGIBLE),
+        lambda m, d: set(),
+    )
+    assert calls == []
+    assert held == {d10}
+    assert skipped == set()
+    assert "SKIP all pipelines for 2026-12-10" in log_text
+    assert "id epoch" in log_text
+    assert "load the matching feed" in log_text
+    assert "90%" not in log_text
+    assert "match <" not in log_text
+
+
+@pytest.mark.smoke
+def test_main_exit_code_5_when_only_epoch_holds_and_summary_names_them(
+    tmp_path, monkeypatch, capsys
+):
+    """Epoch-only holds exit 5 and are listed as epoch-held, not match-rate-skipped."""
+    import pipelines.run_daily_batch as rdb
+
+    def _fake_run_batch(target_dates, log_handle, epoch_held=None, **kwargs):
+        """Pretend the id-epoch guard held the only date."""
+        epoch_held.add(target_dates[0])
+        return 0
+
+    monkeypatch.setattr(rdb, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(rdb, "determine_target_dates", lambda **k: [date(2026, 12, 10)])
+    monkeypatch.setattr(rdb, "list_active_route_ids", lambda **k: [])
+    monkeypatch.setattr(rdb, "run_batch", _fake_run_batch)
+    monkeypatch.setattr("sys.argv", ["run_daily_batch.py"])
+
+    assert rdb.main() == rdb.EXIT_EPOCH_HELD_ONLY == 5
+    out = capsys.readouterr().out
+    assert "epoch-held dates" in out and "2026-12-10" in out
+    assert "guard-skipped dates (match-rate collapse, not derived): none" in out
+
+
+def _main_with_fake_batch(tmp_path, monkeypatch, fake_run_batch):
+    """Run run_daily_batch.main() with run_batch replaced; return its exit code."""
+    import pipelines.run_daily_batch as rdb
+
+    monkeypatch.setattr(rdb, "LOGS_DIR", tmp_path)
+    monkeypatch.setattr(rdb, "determine_target_dates", lambda **k: [date(2026, 12, 9)])
+    monkeypatch.setattr(rdb, "list_active_route_ids", lambda **k: [])
+    monkeypatch.setattr(rdb, "run_batch", fake_run_batch)
+    monkeypatch.setattr("sys.argv", ["run_daily_batch.py"])
+    return rdb.main()
+
+
+@pytest.mark.smoke
+def test_shifted_epoch_hold_alone_does_not_change_the_exit_code(tmp_path, monkeypatch, capsys):
+    """Clean target + held day-shifted date -> exit 0 (listed in the summary only), which
+    refresh_by_day maps to a derived/done target, not held."""
+
+    def _fake(target_dates, log_handle, epoch_shifted=None, **kwargs):
+        """Phase 2 skipped a shifted date; the target itself was fine."""
+        epoch_shifted.add(date(2026, 12, 8))
+        return 0
+
+    assert _main_with_fake_batch(tmp_path, monkeypatch, _fake) == 0
+    assert "shifted date not aggregated: id epoch" in capsys.readouterr().out
+
+
+@pytest.mark.smoke
+def test_shifted_epoch_hold_does_not_mask_a_guard_error(tmp_path, monkeypatch):
+    """Guard error + held shifted date -> exit 4 (not 5)."""
+
+    def _fake(target_dates, log_handle, guard_errors=None, epoch_shifted=None, **kwargs):
+        """The guard could not run for the target; a shifted date was also held."""
+        guard_errors.add(target_dates[0])
+        epoch_shifted.add(date(2026, 12, 8))
+        return 0
+
+    import pipelines.run_daily_batch as rdb
+
+    assert _main_with_fake_batch(tmp_path, monkeypatch, _fake) == rdb.EXIT_GUARD_ERROR == 4
+
+
+@pytest.mark.smoke
+def test_resolver_error_policy_per_agency_and_phase(tmp_path, monkeypatch):
+    """Resolver error: WMATA (epochs) fails the run for a shifted date (target retried) and
+    for a target date, never aggregating against is_current; SFMTA keeps the old fallback.
+    A genuine no-eligible shifted date stays exit-code neutral. Causes are named correctly."""
+    import pipelines.run_daily_batch as rdb
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+
+    def _run(agency, resolver, targets):
+        """Run run_batch with a derive that reports d8 as day-shifted; return the outcome."""
+        calls = []
+
+        def _fake_run_pipeline(
+            module, service_date, log_handle, extra_args=None, agency="x", calls=calls
+        ):
+            """Record the call; derive pipelines report the shifted date."""
+            calls.append(service_date)
+            return 0, 0.0, {d9, d8} if module.startswith("pipelines.derive") else set()
+
+        monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+        held, shifted = set(), set()
+        path = tmp_path / f"{agency}-{len(list(tmp_path.iterdir()))}.log"
+        with path.open("a") as log:
+            failures = rdb.run_batch(
+                targets,
+                log,
+                agency=agency,
+                snapshot_resolver=resolver,
+                match_guard=lambda d, c: None,
+                epoch_held=held,
+                epoch_shifted=shifted,
+                has_runs=lambda d: True,
+                housekeeping=False,
+            )
+        return failures, calls, held, shifted, path.read_text()
+
+    def _shifted_boom(d):
+        """Resolve the target; raise for the shifted date."""
+        if d == d8:
+            raise RuntimeError("db unavailable")
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    # WMATA, shifted-date resolver error: failure, shifted date never aggregated,
+    # the (eligible) target's own pipelines still ran, no epoch-hold reporting.
+    failures, calls, held, shifted, log = _run("wmata", _shifted_boom, [d9])
+    assert failures == 1
+    assert d8 not in calls and d9 in calls
+    assert held == set() and shifted == set()
+    assert "resolver error" in log and "no GTFS snapshot on" not in log
+
+    # SFMTA (no epochs): unchanged — falls back to is_current and aggregates d8.
+    failures, calls, held, shifted, log = _run("sfmta", _shifted_boom, [d9])
+    assert failures == 0 and d8 in calls and held == set()
+
+    # WMATA, target resolver error: a failure (retryable), not an epoch hold.
+    def _target_boom(d):
+        """Always raise."""
+        raise RuntimeError("db unavailable")
+
+    failures, calls, held, shifted, log = _run("wmata", _target_boom, [d9])
+    assert failures == 1 and calls == [] and held == set()
+    assert "resolver error" in log and "no GTFS snapshot on" not in log
+
+    # WMATA, genuine no-eligible shifted date: neutral (logged + listed only).
+    def _shifted_none(d):
+        """Resolve the target; nothing eligible for the shifted date."""
+        if d == d8:
+            return SnapshotChoice(None, 31, REASON_NO_EPOCH_ELIGIBLE)
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    failures, calls, held, shifted, log = _run("wmata", _shifted_none, [d9])
+    assert failures == 0 and d8 not in calls and held == set() and shifted == {d8}
+    assert "id epoch" in log and "resolver error" not in log
+
+
+@pytest.mark.smoke
+def test_default_resolver_reads_wmata_epochs_from_config(db_session, monkeypatch):
+    """make_snapshot_resolver("wmata") against a populated DB: a pre-epoch date resolves to the
+    pre-epoch snapshot, an on/after-epoch date (no new feed loaded) is no-eligible."""
+    import pipelines.run_daily_batch as rdb
+
+    db_session.add(_snapshot(30, datetime(2026, 12, 1, 15, 0)))
+    db_session.flush()
+    db_session.add(_calendar(30, "20261101", "20261231", is_current=True))
+    db_session.commit()
+
+    class _NoClose:
+        """Session proxy whose close() is a no-op so the shared test session survives."""
+
+        def __getattr__(self, name):
+            """Delegate everything else to the test session."""
+            return getattr(db_session, name)
+
+        def close(self):
+            """Keep the shared session open."""
+
+    monkeypatch.setattr(rdb, "get_session", lambda db_url=None: _NoClose())
+    resolver = rdb.make_snapshot_resolver("wmata")
+
+    pre = resolver(date(2026, 12, 5))
+    assert pre.snapshot_id == 30 and pre.reason == REASON_COVERS
+    post = resolver(date(2026, 12, 9))
+    assert post.reason == REASON_NO_EPOCH_ELIGIBLE and post.snapshot_id is None
+
+
+@pytest.mark.smoke
+def test_shifted_resolver_error_skips_quietly_without_runs_but_fails_with_runs(
+    tmp_path, monkeypatch
+):
+    """WMATA shifted date with a resolver error: no runs of its own -> quiet skip (no failure,
+    aggregated later as its own target); with runs -> fails the batch."""
+    import pipelines.run_daily_batch as rdb
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+
+    def _resolver(d):
+        """Resolve the target; raise for the shifted date."""
+        if d == d8:
+            raise RuntimeError("db unavailable")
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    def _fake_run_pipeline(module, service_date, log_handle, extra_args=None, agency="x"):
+        """Derive pipelines report the shifted date."""
+        return 0, 0.0, {d9, d8} if module.startswith("pipelines.derive") else set()
+
+    monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+    out = {}
+    for name, has_runs in (("no_runs", lambda d: d != d8), ("runs", lambda d: True)):
+        with (tmp_path / f"{name}.log").open("a") as log:
+            out[name] = rdb.run_batch(
+                [d9],
+                log,
+                agency="wmata",
+                snapshot_resolver=_resolver,
+                match_guard=lambda d, c: None,
+                has_runs=has_runs,
+                housekeeping=False,
+            )
+    assert out == {"no_runs": 0, "runs": 1}
+    assert "has no runs of its own" in (tmp_path / "no_runs.log").read_text()

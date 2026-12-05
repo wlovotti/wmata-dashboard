@@ -1035,6 +1035,42 @@ A date that slipped through before this fix just needs its derive re-run;
 no reload is involved (reloading again changes nothing — the date needs
 the *previous* snapshot, which the resolver now selects).
 
+**GTFS id epochs (issue #292).** When an agency renumbers its feed ids
+(WMATA's restructured feed, effective in GTFS-RT at 00:00 ET 2026-12-09),
+`id_epochs:` in `config/agencies/<agency>.yaml` lists the dates the new id
+space starts (WMATA: `2026-12-09`; absent for SFMTA; a future renumbering
+appends a date). The resolver then requires a snapshot and a service date
+to be on the same side of every epoch: a snapshot loaded (agency-local
+`snapshot_date`) on or after an epoch is never chosen for an earlier date,
+and one loaded before it is never chosen for a date on or after it. This
+applies to all three resolver rules, and keeps a renumbered feed whose
+calendar starts earlier than the switch (the QA build's starts 12/02) from
+serving 12/02–12/08. **Operational assumption: the renumbered feed must be
+loaded on or after the epoch date.** A load before it lands the new feed on
+the pre-epoch side, and a later reload is skipped as unchanged (recovery:
+`uv run python scripts/reload_gtfs_complete.py --agency wmata --force` on or
+after the epoch date). `bin/pull-and-derive.sh --skip-gtfs-reload` and the
+loader's `--archive-only` / `--zip-path` (PR #297) let you stage or archive a
+feed without loading it before the epoch.
+
+If snapshots exist but none is on a date's side of an epoch (e.g. 12/09
+derived before the new feed is loaded) the date is **held**, never derived
+against `is_current`: no derive and no aggregate — as a target or as a
+day-shifted owl-correction date — and the batch log says `no GTFS snapshot
+on <date>'s side of the id epoch`. `run_daily_batch.py` lists these as
+`epoch-held dates` and exits **5** when a *target* date is held and nothing outranks it
+(precedence 1 failure > 3 match-rate hold > 5 > 4 guard error; a held day-shifted date is only
+logged as `shifted date not aggregated: id epoch` and never changes the exit code); `refresh_by_day.py` records the date `held`
+with the epoch reason and rolls up to exit 3 like any held date. A snapshot
+*resolver error* (a DB failure, not a missing feed) for an agency with epochs
+is different: the date is never derived or aggregated against `is_current`, and
+the batch counts it as a pipeline **failure** (exit 1, log line `FAIL ... resolver
+error`), for a target date or a day-shifted one, so `refresh_by_day.py` records
+the target `failed` and retries it next run (re-deriving it and re-folding the
+shifted date, which would otherwise keep aggregates lacking its rows). Agencies
+without epochs keep the old fallback to `is_current`. To clear a hold, load the matching feed (on or after the
+epoch for the new side) and rerun; held dates are retried automatically.
+
 **Recovery procedure**, once a real collapse is confirmed (agency,
 date, and match rate are in the canary's error output) — i.e. the
 date's *own* resolved schedule doesn't know the feed's trip_ids, the

@@ -240,3 +240,44 @@ def test_main_exit_code_0_for_ok(monkeypatch, db_session):
     )
     rc = canary.main()
     assert rc == 0
+
+
+@pytest.mark.smoke
+def test_check_trip_match_rate_reports_an_id_epoch_hold_not_a_collapse(db_session, capsys):
+    """With nothing eligible under the id epoch the canary explains it instead of raising 0%."""
+    from datetime import datetime
+
+    from scripts.gtfs_trip_match_canary import check_trip_match_rate
+    from src.models import Calendar, GTFSSnapshot
+
+    d = date(2026, 12, 10)
+    db_session.add(
+        GTFSSnapshot(snapshot_id=30, snapshot_date=datetime(2026, 12, 1), feed_version="F")
+    )
+    db_session.flush()
+    db_session.add(
+        Calendar(
+            service_id="S",
+            monday=1,
+            tuesday=1,
+            wednesday=1,
+            thursday=1,
+            friday=1,
+            saturday=1,
+            sunday=1,
+            start_date="20261101",
+            end_date="20261231",
+            snapshot_id=30,
+            valid_from=datetime(2026, 1, 1),
+            is_current=True,
+        )
+    )
+    db_session.add(_vp("t1", d))
+    db_session.commit()
+
+    result = check_trip_match_rate(
+        db_session, "wmata", d, "America/New_York", id_epochs=(date(2026, 12, 9),)
+    )
+    assert result.rate is None
+    out = capsys.readouterr().out
+    assert "id epoch" in out and "Not a match-rate collapse" in out

@@ -243,7 +243,18 @@ def test_run_batch_aggregates_day_shifted_dates_from_derive_output(tmp_path, mon
 
     log_path = tmp_path / "test.log"
     with log_path.open("a") as log_handle:
-        run_batch([date(2026, 7, 23)], log_handle, has_runs=lambda d: True)
+        # The snapshot resolver is not what this test is about, and the default
+        # one needs a real DB (CI's DATABASE_URL is an empty in-memory SQLite,
+        # so it raises). WMATA now has id epochs (#292), where a resolver error
+        # HOLDS a date rather than falling back to is_current, so pin "no
+        # resolution" (is_current) explicitly, the pre-#292 effective behaviour.
+        run_batch(
+            [date(2026, 7, 23)],
+            log_handle,
+            has_runs=lambda d: True,
+            snapshot_resolver=lambda d: None,
+            match_guard=lambda d, c: None,
+        )
 
     aggregate_dates = {
         cmd[cmd.index("--date") + 1]

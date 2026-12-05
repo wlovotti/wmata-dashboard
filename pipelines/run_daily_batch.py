@@ -104,7 +104,11 @@ from dotenv import load_dotenv
 from src.agency_config import load_agency_config, resolve_agency_db_url
 from src.database import get_session
 from src.date_ranges import iter_eastern_dates
-from src.gtfs_versioning import SnapshotChoice, resolve_gtfs_snapshot_for_date
+from src.gtfs_versioning import (
+    REASON_RESOLUTION_ERROR,
+    SnapshotChoice,
+    resolve_gtfs_snapshot_for_date,
+)
 from src.models import Route, Run
 from src.timezones import eastern_today, local_today
 from src.trip_match_rate import DEFAULT_THRESHOLD, TripMatchResult, compute_trip_match_rate
@@ -340,7 +344,9 @@ def make_snapshot_resolver(
         if service_date not in cache:
             db = get_session(db_url=resolve_agency_db_url(cfg))
             try:
-                cache[service_date] = resolve_gtfs_snapshot_for_date(db, service_date, cfg.timezone)
+                cache[service_date] = resolve_gtfs_snapshot_for_date(
+                    db, service_date, cfg.timezone, id_epochs=cfg.id_epochs
+                )
             finally:
                 db.close()
         return cache[service_date]
@@ -348,26 +354,45 @@ def make_snapshot_resolver(
     return _resolve
 
 
+def _choice_note(choice: SnapshotChoice) -> str:
+    """Log suffix for a resolved choice (never touches ``override_id`` of a held one)."""
+    if choice.no_eligible_snapshot:
+        return " (NO ELIGIBLE SNAPSHOT: id epoch — date held)"
+    return "" if choice.override_id is None else " (PINNED to non-current snapshot)"
+
+
 def resolve_choice_logged(
     resolver: Callable[[date_type], SnapshotChoice | None],
     service_date: date_type,
     log_handle,
+    hold_on_error: bool = False,
 ) -> SnapshotChoice | None:
     """Resolve one date's GTFS snapshot via ``resolver`` and log the choice.
 
-    A resolver error is logged loudly and returns None, which means
-    "fall back to ``is_current``" — the pre-#258 behaviour — rather than
-    aborting the date; the per-date match-rate guard in `run_batch` still
-    catches the collapse a wrong schedule would produce.
+    By default a resolver error is logged loudly and returns None, which
+    means "fall back to ``is_current``" — the pre-#258 behaviour — rather
+    than aborting the date; the per-date match-rate guard in `run_batch`
+    still catches the collapse a wrong schedule would produce. With
+    ``hold_on_error`` (agencies with GTFS id epochs, issue #292) that
+    fallback is unsafe — ``is_current`` may be on the wrong side of an
+    epoch and could pair real-time ids with the wrong static feed — so the
+    error instead returns a ``REASON_RESOLUTION_ERROR`` choice, which
+    `run_batch` never derives or aggregates (in either phase), reports as a
+    resolver error (a pipeline failure, so the date is retried), and which
+    can never be turned into "no override" (``SnapshotChoice.override_id``
+    raises for it).
     """
     try:
         choice = resolver(service_date)
     except Exception as exc:
         log_handle.write(
             f"WARN gtfs_snapshot: resolution failed for {service_date.isoformat()} "
-            f"({exc!r}) — falling back to is_current\n"
+            f"({exc!r}) — "
+            f"{'not deriving/aggregating it and counting it as a failure so it is retried (agency has GTFS id epochs)' if hold_on_error else 'falling back to is_current'}\n"
         )
         log_handle.flush()
+        if hold_on_error:
+            return SnapshotChoice(None, None, REASON_RESOLUTION_ERROR)
         return None
     if choice is None:
         return None
@@ -375,7 +400,7 @@ def resolve_choice_logged(
         f"gtfs_snapshot: service_date={service_date.isoformat()} "
         f"snapshot_id={choice.snapshot_id} reason={choice.reason} "
         f"current={choice.current_snapshot_id}"
-        f"{'' if choice.override_id is None else ' (PINNED to non-current snapshot)'}\n"
+        f"{_choice_note(choice)}\n"
     )
     log_handle.flush()
     return choice
@@ -385,7 +410,8 @@ def snapshot_args(choice: SnapshotChoice | None) -> list[str]:
     """Return the ``--gtfs-snapshot-id`` CLI args for a resolved choice.
 
     Empty when there is no choice or it is the current snapshot, so
-    steady-state commands are unchanged.
+    steady-state commands are unchanged. Raises ValueError for a no-eligible
+    (id-epoch) choice: such a date must be held, never given "no override".
     """
     if choice is None or choice.override_id is None:
         return []
@@ -406,6 +432,15 @@ EXIT_GUARD_SKIPS_ONLY = 3
 # (that date was derived unchecked). The per-day refresh reports it the way
 # the retired canary's rc=2 was reported.
 EXIT_GUARD_ERROR = 4
+
+# run_daily_batch.py exit code when the only problem was dates held by the
+# GTFS id-epoch guard (issue #292: no loaded snapshot on the date's side of an
+# epoch) — no pipeline failed and no match-rate guard skip. Same "held,
+# rerunnable" meaning as EXIT_GUARD_SKIPS_ONLY, distinct so the reason
+# travels to `refresh_by_day` and the operator. If a match-rate skip AND an
+# epoch hold occur in one run, the code is EXIT_GUARD_SKIPS_ONLY (3) and the
+# stdout summary lists both.
+EXIT_EPOCH_HELD_ONLY = 5
 
 
 def make_has_runs(agency: str = DEFAULT_AGENCY) -> Callable[[date_type], bool]:
@@ -453,7 +488,9 @@ def make_match_guard(
             choice = SnapshotChoice(None, None, IS_CURRENT_FALLBACK_REASON)
         db = get_session(db_url=resolve_agency_db_url(cfg))
         try:
-            return compute_trip_match_rate(db, service_date, cfg.timezone, snapshot_choice=choice)
+            return compute_trip_match_rate(
+                db, service_date, cfg.timezone, snapshot_choice=choice, id_epochs=cfg.id_epochs
+            )
         finally:
             db.close()
 
@@ -582,6 +619,8 @@ def run_batch(
     exclude_dates: set[date_type] | None = None,
     has_runs: Callable[[date_type], bool] | None = None,
     guard_errors: set[date_type] | None = None,
+    epoch_held: set[date_type] | None = None,
+    epoch_shifted: set[date_type] | None = None,
 ) -> int:
     """Drive all per-date pipelines across every (pipeline, target_date) cell.
 
@@ -608,6 +647,26 @@ def run_batch(
     rows under them (owl correction onto N-1). A guard error is logged, the
     date proceeds, and the date is added to ``guard_errors`` (when passed) so
     `main` can exit 4 instead of 0. Not run under ``dry_run``.
+
+    Resolver errors (issue #292): for an agency with id epochs a resolver
+    exception yields a ``REASON_RESOLUTION_ERROR`` choice. It is never
+    derived or aggregated against ``is_current``; a target or day-shifted
+    date with one counts as a pipeline FAILURE (exit 1), so
+    ``refresh_by_day`` records the target ``failed`` and retries it, which
+    re-derives it and re-folds the shifted date. Agencies without epochs
+    keep the ``is_current`` fallback.
+
+    Id-epoch holds (issue #292): a date whose resolved choice is
+    ``REASON_NO_EPOCH_ELIGIBLE`` (no loaded snapshot on its side of an id
+    epoch) is never derived
+    or aggregated — as a target in Phase 1, or as a day-shifted date in
+    Phase 2 — but only a held *target* is added to ``epoch_held`` (when
+    passed); it alone drives exit 5. A held day-shifted date is just
+    logged and added to ``epoch_shifted`` (when passed): its own derive
+    will hold it, and it must not make a cleanly derived target look held.
+    Both are kept separately
+    from ``guard_skipped`` so the reason is reported as an epoch hold, not
+    a match-rate collapse. Not counted as failures.
 
     Cross-invocation protection (PR #264 review): ``guard_skipped`` only
     knows about dates held in *this* invocation, but the day-at-a-time
@@ -676,19 +735,44 @@ def run_batch(
         snapshot_resolver = make_snapshot_resolver(agency)
     if match_guard is None and not dry_run:
         match_guard = make_match_guard(agency)
+    hold_on_error = bool(load_agency_config(agency).id_epochs)
     choices: dict[date_type, SnapshotChoice | None] = {}
 
     def _choice_for(service_date: date_type) -> SnapshotChoice | None:
         """Resolve (once per batch) and log the date's GTFS snapshot."""
         if service_date not in choices:
             choices[service_date] = resolve_choice_logged(
-                snapshot_resolver, service_date, log_handle
+                snapshot_resolver, service_date, log_handle, hold_on_error=hold_on_error
             )
         return choices[service_date]
 
     def _args_for(pipeline: dict, service_date: date_type) -> list[str]:
         """Per-pipeline extra args plus the date's resolved snapshot args."""
         return list(pipeline.get("extra_args") or []) + snapshot_args(_choice_for(service_date))
+
+    def _epoch_held(service_date: date_type) -> bool:
+        """True when no loaded snapshot is on this date's side of an id epoch (#292).
+
+        False for a resolver error (see ``_resolver_error``): a different cause.
+
+        Such a date must never reach ``snapshot_args`` / ``is_current``.
+        """
+        choice = _choice_for(service_date)
+        return choice is not None and choice.no_eligible_snapshot and not choice.resolution_error
+
+    def _resolver_error(service_date: date_type) -> bool:
+        """True when the date's resolution raised and ``hold_on_error`` held it (#292)."""
+        choice = _choice_for(service_date)
+        return choice is not None and choice.resolution_error
+
+    def _epoch_hold_message(service_date: date_type) -> str:
+        """The reason text for an epoch-held date (names the agency's epochs)."""
+        epochs = ", ".join(e.isoformat() for e in load_agency_config(agency).id_epochs)
+        return (
+            f"no GTFS snapshot on {service_date.isoformat()}'s side of the id epoch "
+            f"({epochs or 'config/agencies/<agency>.yaml id_epochs'}) — load the matching "
+            "feed (docs/DEPLOYMENT.md, per-date GTFS snapshot; issue #292)"
+        )
 
     def _collapsed(service_date: date_type) -> bool:
         """Run the pre-derive match-rate guard; True means skip this date."""
@@ -722,12 +806,35 @@ def run_batch(
     all_service_dates: set[date_type] = set(target_dates)
     excluded = set(exclude_dates or ())
     skipped_dates: set[date_type] = set(excluded)
+    epoch_held_dates: set[date_type] = set()
+    epoch_shifted_dates: set[date_type] = set()
     for service_date in target_dates:
         log_handle.write(f"\n=== derive: service_date={service_date.isoformat()} ===\n")
         log_handle.flush()
         if service_date in excluded:
             log_handle.write(f"SKIP all pipelines for {service_date.isoformat()} — excluded\n")
             log_handle.flush()
+            continue
+        if _resolver_error(service_date):
+            # Retryable: a failure (exit 1) so the refresh records the date failed
+            # and re-selects it next run. Never derived against is_current.
+            log_handle.write(
+                f"FAIL gtfs_snapshot resolver error: SKIP all pipelines for "
+                f"{service_date.isoformat()} — the snapshot could not be resolved for an "
+                "agency with GTFS id epochs, so the date is not derived (retried next run)\n"
+            )
+            log_handle.flush()
+            skipped_dates.add(service_date)
+            failure_count += 1
+            continue
+        if _epoch_held(service_date):
+            log_handle.write(
+                f"SKIP all pipelines for {service_date.isoformat()} — "
+                f"{_epoch_hold_message(service_date)}\n"
+            )
+            log_handle.flush()
+            skipped_dates.add(service_date)
+            epoch_held_dates.add(service_date)
             continue
         if _collapsed(service_date):
             log_handle.write(
@@ -809,6 +916,31 @@ def run_batch(
             )
             log_handle.flush()
             continue
+        # Below the has-runs skip on purpose: a date with no runs of its own is
+        # skipped quietly and aggregated later as its own target, resolver or not.
+        if _resolver_error(service_date):
+            # A shifted date (owl correction onto N-1) that cannot be re-aggregated
+            # would keep aggregates lacking the new rows, and its own progress is
+            # already done, so nothing would revisit it. Fail the run for the
+            # target: the refresh retries it, re-deriving and re-folding this date.
+            log_handle.write(
+                f"\nFAIL aggregate for {service_date.isoformat()} — resolver error on a "
+                "day-shifted date for an agency with GTFS id epochs; not aggregated against "
+                "is_current. Failing the batch so the target is retried.\n"
+            )
+            log_handle.flush()
+            failure_count += 1
+            continue
+        if _epoch_held(service_date):
+            # A day-shifted date (owl correction onto N-1) the id-epoch guard
+            # leaves with no eligible snapshot: aggregating it would read is_current.
+            log_handle.write(
+                f"\nSKIP aggregate for {service_date.isoformat()} — "
+                f"{_epoch_hold_message(service_date)}\n"
+            )
+            log_handle.flush()
+            epoch_shifted_dates.add(service_date)
+            continue
         log_handle.write(f"\n=== aggregate: service_date={service_date.isoformat()} ===\n")
         log_handle.flush()
         for pipeline in downstream_pipelines:
@@ -855,6 +987,11 @@ def run_batch(
                     f"OK   {pipeline['name']} for {service_date.isoformat()}: {elapsed:.1f}s\n"
                 )
             log_handle.flush()
+
+    if epoch_held is not None:
+        epoch_held.update(epoch_held_dates)
+    if epoch_shifted is not None:
+        epoch_shifted.update(epoch_shifted_dates)
 
     if not housekeeping:
         log_handle.write("\nSKIP housekeeping (--skip-housekeeping)\n")
@@ -1023,6 +1160,8 @@ def main() -> int:
 
         guard_skipped: set[date_type] = set()
         guard_errors: set[date_type] = set()
+        epoch_held: set[date_type] = set()
+        epoch_shifted: set[date_type] = set()
         failure_count = run_batch(
             target_dates,
             log_handle,
@@ -1032,22 +1171,41 @@ def main() -> int:
             housekeeping=not args.skip_housekeeping,
             exclude_dates=set(args.exclude_date or ()),
             guard_errors=guard_errors,
+            epoch_held=epoch_held,
+            epoch_shifted=epoch_shifted,
         )
+        shifted_str = ",".join(d.isoformat() for d in sorted(epoch_shifted)) or "none"
+        epoch_str = ",".join(d.isoformat() for d in sorted(epoch_held)) or "none"
         skipped_str = ",".join(d.isoformat() for d in sorted(guard_skipped)) or "none"
         errors_str = ",".join(d.isoformat() for d in sorted(guard_errors)) or "none"
 
         log_handle.write(
             f"\n========== run_daily_batch done — "
             f"{failure_count} (pipeline, date) failures; "
-            f"guard-skipped dates: {skipped_str} ==========\n"
+            f"guard-skipped dates: {skipped_str}; epoch-held dates: {epoch_str} ==========\n"
         )
 
     print(f"run_daily_batch: {failure_count} (pipeline, date) failures")
     print(f"run_daily_batch: guard-skipped dates (match-rate collapse, not derived): {skipped_str}")
     print(
+        "run_daily_batch: epoch-held dates (no GTFS snapshot on this side of the id epoch — "
+        f"load the matching feed, not derived): {epoch_str}"
+    )
+    print(
+        "run_daily_batch: shifted date not aggregated: id epoch (day-shifted, not a target; "
+        f"no exit-code effect): {shifted_str}"
+    )
+    print(
         f"run_daily_batch: guard-error dates (check could not run, derived unchecked): {errors_str}"
     )
-    # Exit codes: 0 clean; 1 any pipeline failure; EXIT_GUARD_SKIPS_ONLY (3)
+    # Exit codes, in precedence order: 1 any pipeline failure (including, for an
+    # agency with id epochs, a snapshot RESOLVER ERROR on a target or day-shifted
+    # date: not derived/aggregated, retried next run, never paired with is_current); 3 (below) any
+    # match-rate-held date; 5 (EXIT_EPOCH_HELD_ONLY, issue #292) any id-epoch-held
+    # TARGET date (a held day-shifted date never counts: it is logged and listed
+    # in the summary only); 4 (EXIT_GUARD_ERROR) the match-rate guard could not
+    # run for >=1 date; else 0. A held date outranks 4 because it was not derived.
+    # Details: EXIT_GUARD_SKIPS_ONLY (3)
     # when every pipeline that ran succeeded but >=1 date was held back by
     # the match-rate guard. The distinct code lets bin/pull-and-derive.sh
     # still run SFMTA trip_update_state cleanup (a held-back date is
@@ -1057,6 +1215,8 @@ def main() -> int:
         return 1
     if guard_skipped:
         return EXIT_GUARD_SKIPS_ONLY
+    if epoch_held:
+        return EXIT_EPOCH_HELD_ONLY
     if guard_errors:
         return EXIT_GUARD_ERROR
     return 0

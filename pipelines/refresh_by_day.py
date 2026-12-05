@@ -63,8 +63,11 @@ Failure policy: a hard failure (fetch, VP load, replay, or derive exit 1)
 STOPS that agency for the rest of the run — the other agency continues —
 because failures are almost always systemic and stopping keeps resume
 exact (the failed date is re-selected next run). Its local raw files are
-kept. A held date (``run_daily_batch`` exit 3) is reported and the run
-continues. A date whose match-rate guard could not run (exit 4) is derived
+kept. A held date (``run_daily_batch`` exit 3 match-rate hold, or exit 5
+id-epoch hold, issue #292) is reported and the run continues. A snapshot
+resolver error for an agency with id epochs (target or day-shifted date) makes
+``run_daily_batch`` exit 1, so it is a hard failure here: the date is recorded
+``failed`` and retried next run (which re-derives it and re-folds the shifted date). A date whose match-rate guard could not run (exit 4) is derived
 and reported as a warning; the run exits non-zero.
 
 trip_update_state: after each derived (or held) date D, state for service
@@ -208,6 +211,7 @@ EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_HELD_ONLY = 3  # same meaning as run_daily_batch's EXIT_GUARD_SKIPS_ONLY
 BATCH_GUARD_ERROR = 4  # run_daily_batch's EXIT_GUARD_ERROR
+BATCH_EPOCH_HELD_ONLY = 5  # run_daily_batch's EXIT_EPOCH_HELD_ONLY (id-epoch hold, #292)
 
 
 def log(msg: str) -> None:
@@ -541,6 +545,10 @@ def process_date(run: AgencyRun, d: date, steps, force: bool) -> str:
     elif rc == EXIT_HELD_ONLY:
         status = HELD
         detail = "match-rate guard held the date"
+    elif rc == BATCH_EPOCH_HELD_ONLY:
+        status = HELD
+        detail = "no GTFS snapshot on this side of the id epoch — load the matching feed"
+        log(f"== {label}: HELD ({detail})")
     else:
         run.progress.record(d, FAILED, f"derive rc={rc}")
         log(f"== {label}: FAILED at derive (rc={rc})")
