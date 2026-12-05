@@ -5301,8 +5301,10 @@ def compute_block_timeline(db: Session, block_id: str, service_date: date_type) 
     Returns the scheduled chain of trips for `(block_id, service_date)`
     in order, each annotated with the observed vehicle_id (if any),
     origin/destination deviation in seconds, and a coarse status. Returns
-    None when no trips exist for the block_id in the current GTFS
-    snapshot — the caller should 404. Returns the chain (with empty
+    None when the block has no trips on that date's active services in the
+    current GTFS snapshot (unknown block_id, no scheduled service that
+    date, or the block's trips run on other services) — the caller
+    should 404. Returns the chain (with empty
     observations) when trips exist but no Runs do — the planning view
     is still useful when no buses have run yet.
 

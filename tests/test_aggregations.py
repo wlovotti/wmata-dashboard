@@ -770,7 +770,7 @@ class TestRouteHeaderAnchorsOnRouteOwnLatestDate:
             Calendar(
                 service_id=service_id,
                 start_date="20260101",
-                end_date="20271231",
+                end_date="20991231",
                 is_current=True,
                 **flags,
             )
@@ -1555,7 +1555,7 @@ class TestGetRouteContributors:
             saturday=1 if day_type == "saturday" else 0,
             sunday=1 if day_type == "sunday" else 0,
             start_date="20260101",
-            end_date="20271231",
+            end_date="20991231",
             is_current=True,
         )
         db_session.add(cal)

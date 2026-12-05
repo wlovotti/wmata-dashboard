@@ -1475,7 +1475,7 @@ async def get_block_timeline_endpoint(
         if result is None:
             raise HTTPException(
                 status_code=404,
-                detail=f"Block {block_id} not found in current GTFS",
+                detail=f"Block {block_id} not found, or has no scheduled service on {service_date} in the current GTFS",
             )
         return result
     finally:
