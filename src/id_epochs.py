@@ -20,7 +20,9 @@ from sqlalchemy.orm import Session
 from src.models import RouteDiagnosticSegment
 from src.timezones import eastern_date_from_naive_utc, eastern_midnight_as_utc
 
-# Lookback of ``pipelines/refresh_route_diagnostic_profile.py`` (its default).
+# The one definition of the route-diagnostic lookback: the refresh's default, the
+# default ``default_service_date_range`` window, and the API's schedule-audit and
+# cross-route divisors all derive from it.
 DIAGNOSTIC_LOOKBACK_DAYS = 30
 
 
@@ -115,14 +117,15 @@ def current_era_cutoff(
 
 
 def diagnostic_era_cutoff(
-    db: Session, id_epochs: tuple[date_type, ...]
+    db: Session, id_epochs: tuple[date_type, ...], count_stale: bool = True
 ) -> tuple[datetime | None, int]:
     """Return ``(cutoff, n_stale)`` for the ``route_diagnostic_*`` tables (issue #294).
 
     Rows of routes the refresh dropped or failed on keep the stamp (and stop ids)
     of an older window. Readers that aggregate across routes keep only rows with
     ``computed_at >= cutoff`` (no cutoff: keep all). ``n_stale`` counts the
-    excluded segment rows so callers can log it. Nothing is deleted.
+    excluded segment rows so pipelines can log it (0 without the extra COUNT query
+    when ``count_stale`` is False, as on the API read path). Nothing is deleted.
     """
     if not id_epochs:
         return None, 0
@@ -132,6 +135,8 @@ def diagnostic_era_cutoff(
     cutoff = current_era_cutoff(id_epochs, newest)
     if cutoff is None:
         return None, 0
+    if not count_stale:
+        return cutoff, 0
     n_stale = (
         db.query(func.count(RouteDiagnosticSegment.id))
         .filter(RouteDiagnosticSegment.computed_at < cutoff)

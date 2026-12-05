@@ -64,7 +64,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.corridor_identity import haversine_meters
-from src.id_epochs import clamp_window_start
+from src.id_epochs import DIAGNOSTIC_LOOKBACK_DAYS, clamp_window_start
 from src.timezones import utcnow_naive
 
 # ---------------------------------------------------------------------------
@@ -210,7 +210,9 @@ LAYOVER_GUARD_MAX_LEAD_SEQ_SPAN = 5
 # ---------------------------------------------------------------------------
 
 
-def default_service_date_range(today: date_type, days: int = 30) -> tuple[date_type, date_type]:
+def default_service_date_range(
+    today: date_type, days: int = DIAGNOSTIC_LOOKBACK_DAYS
+) -> tuple[date_type, date_type]:
     """Return (start, end) inclusive — last `days` Eastern service dates.
 
     Default window of 30 days matches the production data depth and gives

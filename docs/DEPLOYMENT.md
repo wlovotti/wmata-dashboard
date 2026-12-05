@@ -1080,6 +1080,11 @@ limits of re-deriving the stored window: a hand-run non-default
 `--lookback-days` is assumed to be 30, and `--route X` moves the table-wide
 newest stamp to that route.
 
+The rolled-up tables (`cross_route_segment_rollup`, `corridor_slip_rollup`) are
+read unfiltered. They are fully rebuilt right after the profile refresh, so they
+can hold old-era rows only if the rollup step fails or is skipped after a
+post-epoch profile refresh; the `id_epoch` note would then still say "clamped".
+
 If snapshots exist but none is on a date's side of an epoch (e.g. 12/09
 derived before the new feed is loaded) the date is **held**, never derived
 against `is_current`: no derive and no aggregate — as a target or as a

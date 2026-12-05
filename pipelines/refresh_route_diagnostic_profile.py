@@ -31,7 +31,7 @@ from dotenv import load_dotenv
 
 from src.agency_config import load_agency_config
 from src.database import get_session
-from src.id_epochs import clamp_window_start
+from src.id_epochs import DIAGNOSTIC_LOOKBACK_DAYS, clamp_window_start
 from src.models import (
     Route,
     RouteDiagnosticDirection,
@@ -179,8 +179,8 @@ def main() -> int:
     parser.add_argument(
         "--lookback-days",
         type=int,
-        default=30,
-        help="Service-date window depth in days (default: 30).",
+        default=DIAGNOSTIC_LOOKBACK_DAYS,
+        help=f"Service-date window depth in days (default: {DIAGNOSTIC_LOOKBACK_DAYS}).",
     )
     parser.add_argument(
         "--route",

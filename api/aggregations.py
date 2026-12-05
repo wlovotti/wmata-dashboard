@@ -48,6 +48,7 @@ from src.ewt import (
 from src.excess_trip_time import compute_excess_trip_time
 from src.frequent_routes import get_cell_hour_gate_sec, load_frequent_route_ids
 from src.gtfs_calendar import scheduled_service_ids_for_date
+from src.id_epochs import DIAGNOSTIC_LOOKBACK_DAYS
 from src.models import (
     Corridor,
     CorridorRouteMembership,
@@ -5645,7 +5646,7 @@ def get_active_blocks(db: Session, service_date: date_type, limit: int = 100) ->
 # `pipelines/refresh_route_diagnostic_profile.py:main` default. Used to
 # convert `n_observations` (sum across the window) into a daily-trip
 # estimate so the "would save X min/day" column reads as a per-day value.
-SCHEDULE_AUDIT_LOOKBACK_DAYS = 30
+SCHEDULE_AUDIT_LOOKBACK_DAYS = DIAGNOSTIC_LOOKBACK_DAYS
 
 
 def get_schedule_audit(
@@ -5856,14 +5857,14 @@ def _diagnostic_scope(
     ``computed_at`` still in the newest refresh's id era (``None`` = keep all);
     ``effective_days`` is the real length of that refresh's window, which is
     shorter than ``default_days`` when it was clamped at an id epoch.
+
+    The divisor is the *newest* refresh's window length. A route whose rows come
+    from an earlier post-epoch refresh (it failed in the newest one) is therefore
+    divided by a slightly wrong number of days during the 30 days after an epoch.
     """
     from src.id_epochs import diagnostic_era_cutoff, diagnostic_window
 
-    cutoff, n_stale = diagnostic_era_cutoff(db, id_epochs)
-    if n_stale:
-        logger.warning(
-            "excluding %d route_diagnostic_segment rows from before the id epoch", n_stale
-        )
+    cutoff, _ = diagnostic_era_cutoff(db, id_epochs, count_stale=False)
     newest = db.query(func.max(RouteDiagnosticSegment.computed_at)).scalar()
     if newest is None:
         return cutoff, default_days
@@ -6223,7 +6224,7 @@ def get_system_weekly_narrative(db: Session) -> dict | None:
 # Default lookback for the diagnostic materialization — mirrors the 30-day
 # window used by `refresh_route_diagnostic_profile.py`. Used to convert
 # n_total_observations into a per-day trip count estimate.
-CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS = 30
+CROSS_ROUTE_SEGMENT_LOOKBACK_DAYS = DIAGNOSTIC_LOOKBACK_DAYS
 
 
 def get_cross_route_segments(
