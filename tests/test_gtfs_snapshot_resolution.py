@@ -903,7 +903,7 @@ def test_run_batch_holds_a_date_with_no_eligible_snapshot(tmp_path, monkeypatch)
 
 
 @pytest.mark.smoke
-def test_resolver_error_holds_the_date_for_an_agency_with_epochs():
+def test_resolver_error_fails_the_date_for_an_agency_with_epochs():
     """With epochs, a resolver failure must not fall back to is_current."""
     import io
 
@@ -917,7 +917,8 @@ def test_resolver_error_holds_the_date_for_an_agency_with_epochs():
     choice = resolve_choice_logged(_boom, date(2026, 12, 10), log, hold_on_error=True)
     assert choice is not None and choice.no_eligible_snapshot
     assert choice.resolution_error and choice.reason == REASON_RESOLUTION_ERROR
-    assert "holding" in log.getvalue()
+    assert "counting it as a failure so it is retried" in log.getvalue()
+    assert "holding" not in log.getvalue()
     # Without epochs the old fallback is preserved.
     assert resolve_choice_logged(_boom, date(2026, 12, 10), io.StringIO()) is None
 
@@ -1215,3 +1216,40 @@ def test_default_resolver_reads_wmata_epochs_from_config(db_session, monkeypatch
     assert pre.snapshot_id == 30 and pre.reason == REASON_COVERS
     post = resolver(date(2026, 12, 9))
     assert post.reason == REASON_NO_EPOCH_ELIGIBLE and post.snapshot_id is None
+
+
+@pytest.mark.smoke
+def test_shifted_resolver_error_skips_quietly_without_runs_but_fails_with_runs(
+    tmp_path, monkeypatch
+):
+    """WMATA shifted date with a resolver error: no runs of its own -> quiet skip (no failure,
+    aggregated later as its own target); with runs -> fails the batch."""
+    import pipelines.run_daily_batch as rdb
+
+    d9, d8 = date(2026, 12, 9), date(2026, 12, 8)
+
+    def _resolver(d):
+        """Resolve the target; raise for the shifted date."""
+        if d == d8:
+            raise RuntimeError("db unavailable")
+        return SnapshotChoice(31, 31, REASON_COVERS)
+
+    def _fake_run_pipeline(module, service_date, log_handle, extra_args=None, agency="x"):
+        """Derive pipelines report the shifted date."""
+        return 0, 0.0, {d9, d8} if module.startswith("pipelines.derive") else set()
+
+    monkeypatch.setattr(rdb, "run_pipeline", _fake_run_pipeline)
+    out = {}
+    for name, has_runs in (("no_runs", lambda d: d != d8), ("runs", lambda d: True)):
+        with (tmp_path / f"{name}.log").open("a") as log:
+            out[name] = rdb.run_batch(
+                [d9],
+                log,
+                agency="wmata",
+                snapshot_resolver=_resolver,
+                match_guard=lambda d, c: None,
+                has_runs=has_runs,
+                housekeeping=False,
+            )
+    assert out == {"no_runs": 0, "runs": 1}
+    assert "has no runs of its own" in (tmp_path / "no_runs.log").read_text()

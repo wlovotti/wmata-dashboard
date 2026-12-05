@@ -388,7 +388,7 @@ def resolve_choice_logged(
         log_handle.write(
             f"WARN gtfs_snapshot: resolution failed for {service_date.isoformat()} "
             f"({exc!r}) — "
-            f"{'holding the date (agency has GTFS id epochs)' if hold_on_error else 'falling back to is_current'}\n"
+            f"{'not deriving/aggregating it and counting it as a failure so it is retried (agency has GTFS id epochs)' if hold_on_error else 'falling back to is_current'}\n"
         )
         log_handle.flush()
         if hold_on_error:
@@ -908,6 +908,16 @@ def run_batch(
             return True
 
     for service_date in sorted(all_service_dates - skipped_dates):
+        if _shifted_date_unaggregatable(service_date):
+            log_handle.write(
+                f"\nSKIP aggregate for {service_date.isoformat()} — not a target of this "
+                "batch and has no runs of its own (never derived, held, or failed); its "
+                "day-shifted stop_events wait for its own derive\n"
+            )
+            log_handle.flush()
+            continue
+        # Below the has-runs skip on purpose: a date with no runs of its own is
+        # skipped quietly and aggregated later as its own target, resolver or not.
         if _resolver_error(service_date):
             # A shifted date (owl correction onto N-1) that cannot be re-aggregated
             # would keep aggregates lacking the new rows, and its own progress is
@@ -930,14 +940,6 @@ def run_batch(
             )
             log_handle.flush()
             epoch_shifted_dates.add(service_date)
-            continue
-        if _shifted_date_unaggregatable(service_date):
-            log_handle.write(
-                f"\nSKIP aggregate for {service_date.isoformat()} — not a target of this "
-                "batch and has no runs of its own (never derived, held, or failed); its "
-                "day-shifted stop_events wait for its own derive\n"
-            )
-            log_handle.flush()
             continue
         log_handle.write(f"\n=== aggregate: service_date={service_date.isoformat()} ===\n")
         log_handle.flush()
