@@ -799,3 +799,24 @@ class TestSfmtaShapedPacificBunching:
         am = next(r for r in rows if r["time_period"] == "AM Peak (6-9)")
         assert am["total_headways"] == 0
         assert am["bunching_rate"] is None
+
+
+def test_bunching_cause_window_clamped_at_id_epoch(monkeypatch):
+    """The pair walk starts at the epoch when the window spans it; untouched otherwise (#294)."""
+    import src.bunching as bunching
+    import src.timezones as tz
+
+    monkeypatch.setattr(tz, "eastern_today", lambda: date(2026, 12, 20))
+    starts: list[str] = []
+
+    def _fake_pairs(_db, _route_id, start_iso, _end_iso):
+        """Record the window start and return no pairs."""
+        starts.append(start_iso)
+        return []
+
+    monkeypatch.setattr(bunching, "_bunched_pairs_with_deviations", _fake_pairs)
+    epoch = date(2026, 12, 9)
+    compute_bunching_cause_breakdown(None, "R", days=30, id_epochs=(epoch,))
+    compute_bunching_cause_breakdown(None, "R", days=5, id_epochs=(epoch,))  # starts 12/15
+    compute_bunching_cause_breakdown(None, "R", days=30)
+    assert starts == ["2026-12-09", "2026-12-15", "2026-11-20"]

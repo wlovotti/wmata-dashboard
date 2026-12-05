@@ -52,6 +52,7 @@ import {
 } from 'recharts'
 import useAgency, { AGENCY_LABELS, DEFAULT_AGENCY } from '../hooks/useAgency'
 import { apiUrl } from '../utils/apiUrl'
+import IdEpochNote from './IdEpochNote'
 import AgencyUnavailable from './AgencyUnavailable'
 import { CHART_MARGIN, SERIES_COLOR } from '../charts/theme'
 import './RouteDiagnosisPanel.css'
@@ -756,6 +757,8 @@ function RouteDiagnosisPanel({ routeId, period }) {
         Diagnosis
         <InfoTip text="Slip trajectory and timepoint behavior — materialized from the last 30 days of stop_events." />
       </h2>
+
+      <IdEpochNote note={data.id_epoch} />
 
       {/* Slip chart section */}
       <div>

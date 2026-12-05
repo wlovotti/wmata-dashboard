@@ -766,6 +766,7 @@ def compute_bunching_cause_breakdown(
     days: int = 30,
     day_type: str = ALL_DAY_TYPES,
     period: str = ALL_HOURS,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Decompose bunched pairs by likely cause over a route-window (NOTES-42).
 
@@ -797,6 +798,9 @@ def compute_bunching_cause_breakdown(
         period: One of `all` / `am_peak` / `midday` / `pm_peak` /
             `evening` / `late`. Filters by Eastern hour of the leader's
             observed arrival (matches the EWT/bunching attribution rule).
+        id_epochs: The agency's id-epoch dates. The window start is clamped
+            forward to the latest epoch on or before today (issue #294):
+            stop ids differ across an epoch.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`,
@@ -806,10 +810,11 @@ def compute_bunching_cause_breakdown(
         all five categories when `n_bunched_pairs > 0`; empty dict
         with zero counts otherwise).
     """
+    from src.id_epochs import clamp_window_start
     from src.timezones import eastern_today
 
     end_date = eastern_today()
-    start_date = end_date - timedelta(days=days)
+    start_date, _ = clamp_window_start(id_epochs, end_date - timedelta(days=days), end_date)
     start_iso = start_date.isoformat()
     end_iso = end_date.isoformat()
 

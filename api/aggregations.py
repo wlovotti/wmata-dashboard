@@ -4746,6 +4746,7 @@ def compute_route_stop_diagnostics(
     period: str = ALL_HOURS,
     direction_id: int | None = None,
     otp_window: str = "official",
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Compute per-stop diagnostic metrics for one route over a time window.
 
@@ -4793,17 +4794,22 @@ def compute_route_stop_diagnostics(
             `src.otp_constants.otp_window_bounds` into the on-time
             deviation bounds used for `otp_pct` below — the rest of the
             row (median/p95 deviation, skip%) is unaffected by the window.
+        id_epochs: The agency's id-epoch dates (``AgencyConfig.id_epochs``).
+            The window start is clamped forward to the latest epoch on or
+            before today (issue #294): stop ids differ across an epoch, so
+            pooling both eras would drop one of them.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`, `otp_window`,
         and `stops` (list ordered by direction_id ASC then stop_sequence
         ASC).
     """
+    from src.id_epochs import clamp_window_start
     from src.timezones import eastern_today
 
     early_sec, late_sec = otp_window_bounds(otp_window)
     end_date = eastern_today()
-    start_date = end_date - timedelta(days=days)
+    start_date, _ = clamp_window_start(id_epochs, end_date - timedelta(days=days), end_date)
     start_iso = start_date.isoformat()
     end_iso = end_date.isoformat()
 
@@ -5005,6 +5011,7 @@ def get_route_stop_diagnostics(
     period: str = ALL_HOURS,
     direction_id: int | None = None,
     otp_window: str = "official",
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Cached wrapper around `compute_route_stop_diagnostics`.
 
@@ -5025,6 +5032,9 @@ def get_route_stop_diagnostics(
             `evening` / `late`.
         direction_id: Optional direction filter.
         otp_window: One of `official` / `rider` (NOTES-144).
+        id_epochs: The agency's id-epoch dates; the window start is clamped
+            at the latest one (issue #294). Not part of the cache key: the
+            cache is already per database, and each database is one agency.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`, `otp_window`,
@@ -5058,6 +5068,7 @@ def get_route_stop_diagnostics(
         period=period,
         direction_id=direction_id,
         otp_window=otp_window,
+        id_epochs=id_epochs,
     )
 
     with _stop_diagnostics_lock:
@@ -5095,6 +5106,7 @@ def get_route_bunching_causes(
     days: int = 30,
     day_type: str = ALL_DAY_TYPES,
     period: str = ALL_HOURS,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict:
     """Cached wrapper around `compute_bunching_cause_breakdown` (NOTES-42).
 
@@ -5116,6 +5128,9 @@ def get_route_bunching_causes(
         day_type: One of `all` / `weekday` / `saturday` / `sunday`.
         period: One of `all` / `am_peak` / `midday` / `pm_peak` /
             `evening` / `late`.
+        id_epochs: The agency's id-epoch dates; the window start is clamped
+            at the latest one (issue #294). Not part of the cache key (the
+            cache is per database, i.e. per agency).
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`,
@@ -5137,6 +5152,7 @@ def get_route_bunching_causes(
         days=days,
         day_type=day_type,
         period=period,
+        id_epochs=id_epochs,
     )
 
     with _bunching_causes_lock:
@@ -5789,6 +5805,33 @@ def get_schedule_audit(
 # ---------------------------------------------------------------------------
 # Route diagnostic profile (RouteDetail diagnosis panel, PR #124)
 # ---------------------------------------------------------------------------
+
+
+def diagnostic_window_note(
+    db: Session, id_epochs: tuple[date_type, ...], route_id: str | None = None
+) -> dict | None:
+    """Id-epoch note for the stored ``route_diagnostic_*`` window (issue #294).
+
+    The refresh (``pipelines/refresh_route_diagnostic_profile.py``) stores no
+    window dates, so the window is re-derived here: it ran on the Eastern date
+    of the newest ``route_diagnostic_segment.computed_at`` (for ``route_id``
+    when given, else any route; the cross-route and corridor rollups are
+    built from the same rows) over the default 30-day lookback ending the
+    day before. Returns the note block when that window was clamped at an
+    id epoch, else ``None`` (also ``None`` when nothing is materialized).
+    """
+    from src.id_epochs import epoch_note
+    from src.route_diagnostics import default_service_date_range
+    from src.timezones import eastern_date_from_naive_utc
+
+    q = db.query(func.max(RouteDiagnosticSegment.computed_at))
+    if route_id is not None:
+        q = q.filter(RouteDiagnosticSegment.route_id == route_id)
+    computed_at = q.scalar()
+    if computed_at is None:
+        return None
+    start, end = default_service_date_range(eastern_date_from_naive_utc(computed_at))
+    return epoch_note(id_epochs, start, end)
 
 
 def get_route_diagnostic_profile(

@@ -64,6 +64,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from src.corridor_identity import haversine_meters
+from src.id_epochs import clamp_window_start
 from src.timezones import utcnow_naive
 
 # ---------------------------------------------------------------------------
@@ -1218,6 +1219,7 @@ def compute_route_diagnostics(
     route_id: str,
     service_date_range: tuple[date_type, date_type],
     periods: Iterable[str] = ALL_PERIODS,
+    id_epochs: tuple[date_type, ...] = (),
 ) -> dict[str, list[dict[str, Any]]]:
     """Compute all three diagnostic surfaces for one route across periods.
 
@@ -1231,7 +1233,15 @@ def compute_route_diagnostics(
 
     Each row carries a ``period`` field so the caller can upsert into the
     materialized tables with one (route_id, period) sweep per surface.
+
+    ``id_epochs`` (``AgencyConfig.id_epochs``): the window start is clamped
+    forward to the latest epoch on or before the window end (issue #294), so
+    the canonical stop mapping, segment slip and timepoint behaviour only
+    ever see one id era. The clamp lives here, at the single entry point, so
+    every stop-keyed sub-computation shares the same effective window.
     """
+    start, end = service_date_range
+    service_date_range = (clamp_window_start(id_epochs, start, end)[0], end)
     segments: list[dict[str, Any]] = []
     timepoints: list[dict[str, Any]] = []
     directions: list[dict[str, Any]] = []

@@ -20,6 +20,7 @@ from api.aggregations import (
     DetailNotRetainedError,
     _latest_service_date_with_stop_events,
     compute_block_timeline,
+    diagnostic_window_note,
     get_active_blocks,
     get_agency_comparison_data,
     get_all_routes_scorecard,
@@ -48,6 +49,7 @@ from api.aggregations import (
 )
 from api.config import settings
 from src.database import get_session
+from src.id_epochs import clamp_window_start, epoch_note
 from src.models import Corridor, FeedInfo, GTFSSnapshot, VehiclePosition
 from src.route_diagnostics import ALL_PERIODS as DIAGNOSTIC_PERIODS
 from src.time_periods import (
@@ -1035,6 +1037,9 @@ async def get_route_stop_diagnostics_endpoint(
             detail="Invalid direction_id. Must be 0 or 1 if provided.",
         )
 
+    id_epochs = _id_epochs(agency)
+    window_end = eastern_today()
+    window_start = window_end - timedelta(days=days)
     db = _session_for_agency(agency)
     try:
         result = get_route_stop_diagnostics(
@@ -1045,8 +1050,11 @@ async def get_route_stop_diagnostics_endpoint(
             period=period,
             direction_id=direction_id,
             otp_window=otp_window,
+            id_epochs=id_epochs,
         )
-        return _with_retention(result, db, agency, eastern_today() - timedelta(days=days))
+        note = epoch_note(id_epochs, window_start, window_end)
+        window_start = clamp_window_start(id_epochs, window_start, window_end)[0]
+        return _with_id_epoch(_with_retention(result, db, agency, window_start), note)
     finally:
         db.close()
 
@@ -1113,6 +1121,9 @@ async def get_route_bunching_causes_endpoint(
     if days > 90:
         days = 90
 
+    id_epochs = _id_epochs(agency)
+    window_end = eastern_today()
+    window_start = window_end - timedelta(days=days)
     db = _session_for_agency(agency)
     try:
         result = get_route_bunching_causes(
@@ -1121,8 +1132,11 @@ async def get_route_bunching_causes_endpoint(
             days=days,
             day_type=day_type,
             period=period,
+            id_epochs=id_epochs,
         )
-        return _with_retention(result, db, agency, eastern_today() - timedelta(days=days))
+        note = epoch_note(id_epochs, window_start, window_end)
+        window_start = clamp_window_start(id_epochs, window_start, window_end)[0]
+        return _with_id_epoch(_with_retention(result, db, agency, window_start), note)
     finally:
         db.close()
 
@@ -1298,6 +1312,16 @@ def _agency_today(agency: str):
     from src.timezones import local_today
 
     return local_today(_load_agency_config_cached(agency).timezone)
+
+
+def _id_epochs(agency: str) -> tuple:
+    """The agency's id-epoch dates (``AgencyConfig.id_epochs``; empty = no clamping, issue #294)."""
+    return _load_agency_config_cached(agency).id_epochs
+
+
+def _with_id_epoch(result: dict, note: dict | None) -> dict:
+    """Return ``result`` plus an ``id_epoch`` block (``None`` when the window was not clamped)."""
+    return {**result, "id_epoch": note}
 
 
 def _with_retention(result: dict, db, agency: str, window_start) -> dict:
@@ -1533,7 +1557,10 @@ async def get_route_diagnostic_profile_endpoint(
 
     db = _session_for_agency(agency)
     try:
-        return get_route_diagnostic_profile(db, route_id, period=period)
+        return _with_id_epoch(
+            get_route_diagnostic_profile(db, route_id, period=period),
+            diagnostic_window_note(db, _id_epochs(agency), route_id=route_id),
+        )
     finally:
         db.close()
 
@@ -1733,9 +1760,10 @@ async def get_segments(
 
     db = _session_for_agency(agency)
     try:
+        note = diagnostic_window_note(db, _id_epochs(agency))
         if level == "corridor":
-            return get_corridor_rollup(db, period=period, limit=limit)
-        return get_cross_route_segments(db, period=period, limit=limit)
+            return _with_id_epoch(get_corridor_rollup(db, period=period, limit=limit), note)
+        return _with_id_epoch(get_cross_route_segments(db, period=period, limit=limit), note)
     finally:
         db.close()
 
@@ -1776,7 +1804,10 @@ async def get_corridor_segments(
     try:
         if not db.query(Corridor).filter_by(corridor_id=corridor_id).first():
             raise HTTPException(status_code=404, detail="Corridor not found")
-        return get_corridor_constituent_segments(db, corridor_id=corridor_id, period=period)
+        return _with_id_epoch(
+            get_corridor_constituent_segments(db, corridor_id=corridor_id, period=period),
+            diagnostic_window_note(db, _id_epochs(agency)),
+        )
     finally:
         db.close()
 

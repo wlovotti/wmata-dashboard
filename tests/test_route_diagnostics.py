@@ -1122,3 +1122,41 @@ def test_compute_layover_stop_ids_combines_spatial_and_behavioral(pg_session):
         service_date_range=(date(2026, 5, 1), date(2026, 5, 1)),
     )
     assert result[0] == {(2, "BAY_B")}
+
+
+def _capture_compute_ranges(monkeypatch) -> list[tuple[date, date]]:
+    """Stub the three per-period computations; return the list their ranges are appended to."""
+    import src.route_diagnostics as rd
+
+    seen: list[tuple[date, date]] = []
+
+    def _stub(_db, _route_id, _period, service_date_range):
+        """Record the range and return no rows."""
+        seen.append(service_date_range)
+        return []
+
+    monkeypatch.setattr(rd, "compute_segment_slip", _stub)
+    monkeypatch.setattr(rd, "compute_timepoint_behavior", _stub)
+    monkeypatch.setattr(rd, "compute_direction_asymmetry", _stub)
+    return seen
+
+
+def test_compute_route_diagnostics_clamps_window_at_id_epoch(monkeypatch):
+    """A window spanning an id epoch starts at the epoch for every sub-computation (#294)."""
+    from src.route_diagnostics import compute_route_diagnostics
+
+    seen = _capture_compute_ranges(monkeypatch)
+    window = (date(2026, 11, 20), date(2026, 12, 19))
+    compute_route_diagnostics(None, "R", window, periods=["all"], id_epochs=(date(2026, 12, 9),))
+    assert seen == [(date(2026, 12, 9), date(2026, 12, 19))] * 3
+
+
+def test_compute_route_diagnostics_leaves_window_without_epochs(monkeypatch):
+    """No epochs (or a window wholly before one) keeps the requested range."""
+    from src.route_diagnostics import compute_route_diagnostics
+
+    seen = _capture_compute_ranges(monkeypatch)
+    window = (date(2026, 11, 1), date(2026, 11, 30))
+    compute_route_diagnostics(None, "R", window, periods=["all"])
+    compute_route_diagnostics(None, "R", window, periods=["all"], id_epochs=(date(2026, 12, 9),))
+    assert seen == [window] * 6

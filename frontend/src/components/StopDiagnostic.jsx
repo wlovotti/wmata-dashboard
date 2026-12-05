@@ -1,3 +1,4 @@
+import IdEpochNote from './IdEpochNote'
 import { useState, useEffect, useMemo } from 'react'
 import useUrlState from '../hooks/useUrlState'
 import useWindowDays from '../hooks/useWindowDays'
@@ -199,6 +200,7 @@ function StopDiagnostic({ routeId, dayType, period, otpWindow = 'official' }) {
         stop along the route, ordered origin → destination per direction.
         Hover for details.
       </div>
+      <IdEpochNote note={data.id_epoch} />
 
       <div className="filter-bar stop-diag-filter-row">
         <label className="filter-label-flex">
