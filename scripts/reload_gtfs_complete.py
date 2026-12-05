@@ -374,26 +374,28 @@ def ensure_gtfs_zip_archived(
     zip_bytes: bytes,
     content_sha: str,
     feed_version: str | None,
+    source: str | None = None,
 ) -> str:
-    """Return an S3 URI holding these exact feed contents, uploading only if needed."""
+    """Return an S3 URI holding these exact feed contents, uploading only if needed.
+
+    ``source`` (e.g. ``local:qa.zip``), when given, is stored as the object's
+    ``source`` metadata key to distinguish a local-zip upload from a download.
+    """
     existing = find_archived_zip(s3_client, cfg.s3_bucket, cfg.name, content_sha)
     if existing:
         print(f"\n✓ Feed already archived at {existing}; not uploading another copy")
         return existing
     key = gtfs_archive_key(cfg.name, utcnow_naive(), feed_version, content_sha)
     print(f"\nArchiving GTFS zip to s3://{cfg.s3_bucket}/{key} ...")
-    uri = archive_gtfs_zip(
-        s3_client,
-        cfg.s3_bucket,
-        key,
-        zip_bytes,
-        metadata={
-            "agency": cfg.name,
-            "feed-version": feed_version or "unknown",
-            "content-sha256": content_sha,
-            "zip-sha256": hashlib.sha256(zip_bytes).hexdigest(),
-        },
-    )
+    metadata = {
+        "agency": cfg.name,
+        "feed-version": feed_version or "unknown",
+        "content-sha256": content_sha,
+        "zip-sha256": hashlib.sha256(zip_bytes).hexdigest(),
+    }
+    if source:
+        metadata["source"] = source
+    uri = archive_gtfs_zip(s3_client, cfg.s3_bucket, key, zip_bytes, metadata=metadata)
     print(f"✓ Archived {len(zip_bytes):,} bytes to {uri}")
     return uri
 
@@ -430,6 +432,7 @@ def apply_gtfs_to_db(
     gtfs_data: dict[str, list[dict]],
     content_sha256: str | None = None,
     archive_uri: str | None = None,
+    source: str | None = None,
 ) -> int:
     """
     Apply parsed GTFS data to the DB inside the caller's transaction.
@@ -439,7 +442,8 @@ def apply_gtfs_to_db(
 
     ``content_sha256`` / ``archive_uri``, when given, are recorded in the
     snapshot's ``notes`` (``content_sha256=<hex>`` is what the next
-    reload's unchanged-feed check reads back).
+    reload's unchanged-feed check reads back). ``source`` (``local:<name>``
+    when loaded via ``--zip-path``) is appended as a ``source=`` token.
 
     Returns the snapshot_id of the newly created GTFSSnapshot row.
     """
@@ -454,6 +458,8 @@ def apply_gtfs_to_db(
         notes += f"; content_sha256={content_sha256}"
     if archive_uri:
         notes += f"; archive={archive_uri}"
+    if source:
+        notes += f"; source={source}"
     snapshot = GTFSSnapshot(
         snapshot_date=now,
         feed_version=feed_version,
@@ -784,6 +790,22 @@ def apply_gtfs_to_db(
     return snapshot_id
 
 
+def check_zip_agency_matches_db(db: Session, gtfs_data: dict[str, list[dict]], cfg) -> None:
+    """Refuse a local zip whose agency.txt agency_ids share none with the DB's agencies.
+
+    An empty ``agency`` table (fresh scratch DB) is allowed. Raises
+    RuntimeError on a mismatch.
+    """
+    db_ids = {a for (a,) in db.query(Agency.agency_id).all()}
+    zip_ids = {row.get("agency_id") for row in gtfs_data["agency"]}
+    if db_ids and not (db_ids & zip_ids):
+        raise RuntimeError(
+            f"--zip-path agency mismatch: the zip's agency_id(s) {sorted(map(str, zip_ids))} "
+            f"do not match the {cfg.name} database's {sorted(db_ids)}; refusing to archive or "
+            "load it (wrong agency's feed?). Pass --force to override."
+        )
+
+
 def reload_complete_gtfs(
     agency: str = DEFAULT_AGENCY,
     force: bool = False,
@@ -818,9 +840,13 @@ def reload_complete_gtfs(
         raise ValueError("archive_only contradicts archive=False (--no-archive)")
     cfg = load_agency_config(agency)
     print("=" * 70)
-    print(f"Complete GTFS Data Reload ({cfg.display_name})")
+    if archive_only:
+        print(f"GTFS Archive Only ({cfg.display_name}) -- no database writes")
+    else:
+        print(f"Complete GTFS Data Reload ({cfg.display_name})")
     print("=" * 70)
 
+    source = f"local:{os.path.basename(zip_path)}" if zip_path is not None else None
     if zip_path is not None:
         with open(zip_path, "rb") as fh:
             zip_bytes = fh.read()
@@ -837,7 +863,9 @@ def reload_complete_gtfs(
 
     if archive_only:
         feed_version = feed_version_from_gtfs(parse_gtfs_zip(zip_bytes, cfg))
-        uri = ensure_gtfs_zip_archived(s3_client, cfg, zip_bytes, content_sha, feed_version)
+        uri = ensure_gtfs_zip_archived(
+            s3_client, cfg, zip_bytes, content_sha, feed_version, source=source
+        )
         print(f"\n✓ --archive-only: zip is at {uri}; database not touched.")
         return None
 
@@ -859,7 +887,9 @@ def reload_complete_gtfs(
                 .filter(GTFSSnapshot.snapshot_id == current_id)
                 .scalar()
             )
-            uri = ensure_gtfs_zip_archived(s3_client, cfg, zip_bytes, content_sha, current_version)
+            uri = ensure_gtfs_zip_archived(
+                s3_client, cfg, zip_bytes, content_sha, current_version, source=source
+            )
             snap = db.query(GTFSSnapshot).filter(GTFSSnapshot.snapshot_id == current_id).one()
             snap.notes = f"{snap.notes or ''}; archive={uri}"
             db.commit()
@@ -870,6 +900,8 @@ def reload_complete_gtfs(
             return None
 
         gtfs_data = parse_gtfs_zip(zip_bytes, cfg)
+        if zip_path is not None and not force:
+            check_zip_agency_matches_db(db, gtfs_data, cfg)
         feed_version = feed_version_from_gtfs(gtfs_data)
 
         # Archive BEFORE any DB write: an upload failure raises out of here
@@ -877,7 +909,7 @@ def reload_complete_gtfs(
         archive_uri = None
         if archive:
             archive_uri = ensure_gtfs_zip_archived(
-                s3_client, cfg, zip_bytes, content_sha, feed_version
+                s3_client, cfg, zip_bytes, content_sha, feed_version, source=source
             )
         else:
             print(
@@ -886,8 +918,9 @@ def reload_complete_gtfs(
                 file=sys.stderr,
             )
 
+        extra = {"source": source} if source else {}
         snapshot_id = apply_gtfs_to_db(
-            db, gtfs_data, content_sha256=content_sha, archive_uri=archive_uri
+            db, gtfs_data, content_sha256=content_sha, archive_uri=archive_uri, **extra
         )
         db.commit()
 
@@ -939,11 +972,17 @@ def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--archive-only",
         action="store_true",
-        help="Download, hash and upload the zip to S3 gtfs-archive/, then exit before any DB write.",
+        help=(
+            "Download, hash and upload the zip to S3 gtfs-archive/, then exit before any DB "
+            "write. With --zip-path the agency-mismatch guard is NOT applied (no DB session)."
+        ),
     )
     parser.add_argument(
         "--zip-path",
-        help="Load from this local zip instead of downloading (same hash/archive/transaction path).",
+        help=(
+            "Load from this local zip instead of downloading (same hash/archive/transaction "
+            "path). Refused if its agency_id differs from the DB's agencies, unless --force."
+        ),
     )
     args = parser.parse_args(argv)
     if args.archive_only and args.no_archive:

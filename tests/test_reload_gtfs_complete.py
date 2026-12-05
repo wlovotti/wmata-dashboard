@@ -318,9 +318,11 @@ def _stub_reload(monkeypatch, db_session, current_notes: str | None):
 
     applied = []
 
-    def _fake_apply(db, gtfs_data, content_sha256=None, archive_uri=None):
+    def _fake_apply(db, gtfs_data, content_sha256=None, archive_uri=None, source=None):
         """Record the apply call instead of loading."""
-        applied.append({"content_sha256": content_sha256, "archive_uri": archive_uri})
+        applied.append(
+            {"content_sha256": content_sha256, "archive_uri": archive_uri, "source": source}
+        )
         return 8
 
     class _NoCloseSession:
@@ -625,3 +627,85 @@ def test_zip_path_missing_file_raises(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(tmp_path / "nope.zip"))
+
+
+def _seed_agency(db_session, agency_id):
+    """Add an Agency row to the test DB (the zip fixture's agency_id is '1')."""
+    from src.models import Agency
+
+    db_session.add(Agency(agency_id=agency_id, agency_name="Seeded"))
+    db_session.commit()
+
+
+@pytest.mark.smoke
+def test_zip_path_refuses_zip_from_other_agency(db_session, monkeypatch, tmp_path):
+    """DB already has agency 'WMATA' but the zip says agency_id '1' -> refuse before S3/DB writes."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    _seed_agency(db_session, "WMATA")
+    local = tmp_path / "wrong.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    with pytest.raises(RuntimeError, match="agency mismatch"):
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    assert s3.calls == [] and applied == []
+
+    # --force overrides the guard.
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), s3_client=s3, force=True
+        )
+        == 8
+    )
+
+
+@pytest.mark.smoke
+def test_zip_path_allows_matching_agency(db_session, monkeypatch, tmp_path):
+    """A zip sharing an agency_id with the DB passes the guard."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    _seed_agency(db_session, "1")
+    local = tmp_path / "ok.zip"
+    local.write_bytes(zip_bytes)
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), archive=False, s3_client=_FakeS3()
+        )
+        == 8
+    )
+
+
+@pytest.mark.smoke
+def test_zip_path_source_recorded_in_metadata_and_notes(db_session, monkeypatch, tmp_path):
+    """A local-zip load tags the S3 object metadata and passes source=local:<basename> to apply."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "qa_feed.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Metadata"]["source"] == "local:qa_feed.zip"
+    assert applied[0]["source"] == "local:qa_feed.zip"
+
+
+@pytest.mark.smoke
+def test_apply_notes_carry_source_token(db_session):
+    """apply_gtfs_to_db appends '; source=...' after the existing tokens when given."""
+    from scripts.reload_gtfs_complete import apply_gtfs_to_db, parse_gtfs_zip
+    from src.agency_config import load_agency_config
+    from src.models import GTFSSnapshot
+
+    files = {
+        **MINIMAL_FILES,
+        **WMATA_PLUS_FILES,
+        "calendar.txt": (
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,"
+            "start_date,end_date\nWK,1,1,1,1,1,0,0,20260101,20261231\n"
+        ),
+    }
+    data = parse_gtfs_zip(_build_zip_bytes(files), load_agency_config("wmata"))
+    sid = apply_gtfs_to_db(
+        db_session, data, content_sha256="abc", archive_uri="s3://b/k", source="local:q.zip"
+    )
+    notes = db_session.query(GTFSSnapshot).filter_by(snapshot_id=sid).one().notes
+    assert "content_sha256=abc; archive=s3://b/k; source=local:q.zip" in notes

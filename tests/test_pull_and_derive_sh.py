@@ -71,6 +71,18 @@ def test_skip_backup_is_stripped_and_skips_backup(tmp_path):
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize("agency", ["both", "wmata", "sfmta"])
+def test_skip_gtfs_reload_skips_reload_but_not_refresh_or_backup(tmp_path, agency):
+    """--skip-gtfs-reload: no run_gtfs_reload call, flag never forwarded, refresh + backup run."""
+    calls = _run_script(tmp_path, "--skip-gtfs-reload", "--agency", agency)
+    assert not any("run_gtfs_reload.py" in c for c in calls)
+    assert not any("--skip-gtfs-reload" in c for c in calls)
+    assert calls[0] == f"{CHECK} --agency {agency}"
+    assert any(c.startswith("run python -m pipelines.refresh_by_day --agency") for c in calls)
+    assert any("backup_aggregates.py" in c for c in calls)
+
+
+@pytest.mark.smoke
 def test_backup_runs_after_refresh_and_failure_exits_4(tmp_path):
     """A real run backs up after the refresh; a failing backup exits 4 (refresh kept)."""
     calls = _run_script(tmp_path, "--agency", "sfmta")
