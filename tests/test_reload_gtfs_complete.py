@@ -709,3 +709,42 @@ def test_apply_notes_carry_source_token(db_session):
     )
     notes = db_session.query(GTFSSnapshot).filter_by(snapshot_id=sid).one().notes
     assert "content_sha256=abc; archive=s3://b/k; source=local:q.zip" in notes
+
+
+@pytest.mark.smoke
+def test_zip_path_source_is_sanitised(db_session, monkeypatch, tmp_path):
+    """A hostile/non-ASCII filename cannot inject notes tokens or break S3 metadata."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "a; archive=s3:__x\u00e9.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    meta_source = s3.objects[(bucket, key)]["Metadata"]["source"]
+    assert meta_source == applied[0]["source"]
+    assert meta_source.isascii()
+    assert ";" not in meta_source and " " not in meta_source and "=" not in meta_source
+
+
+@pytest.mark.smoke
+def test_archive_only_does_not_run_the_full_parser(db_session, monkeypatch):
+    """archive-only reads feed_version from feed_info.txt alone; parse_gtfs_zip is never called."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _boom(*a, **k):
+        """Fail if the full parser runs."""
+        raise AssertionError("full parser must not run for --archive-only")
+
+    monkeypatch.setattr(reload_module, "parse_gtfs_zip", _boom)
+    s3 = _FakeS3()
+    reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3)
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Metadata"]["feed-version"] == "unknown"
+
+    files = {**MINIMAL_FILES, "feed_info.txt": "feed_publisher_name,feed_version\nT,S99\n"}
+    monkeypatch.setattr(reload_module, "_download_gtfs_zip", lambda cfg: _build_zip_bytes(files))
+    s3b = _FakeS3()
+    reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3b)
+    [(b, k)] = list(s3b.objects)
+    assert s3b.objects[(b, k)]["Metadata"]["feed-version"] == "S99"

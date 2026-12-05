@@ -286,6 +286,15 @@ def feed_version_from_gtfs(gtfs_data: dict[str, list[dict]]) -> str | None:
     return feed_info[0].get("feed_version") if feed_info else None
 
 
+def feed_version_from_zip(zip_bytes: bytes) -> str | None:
+    """Read ``feed_version`` from the zip's feed_info.txt alone (None if absent/empty)."""
+    zip_file = zipfile.ZipFile(io.BytesIO(zip_bytes))
+    if "feed_info.txt" not in zip_file.namelist():
+        return None
+    rows = parse_csv(zip_file, "feed_info.txt")
+    return (rows[0].get("feed_version") or None) if rows else None
+
+
 def current_snapshot_hash_info(db: Session) -> tuple[int | None, str | None, str | None]:
     """Return ``(snapshot_id, content_sha256, archive_uri)`` for the current snapshot.
 
@@ -846,7 +855,11 @@ def reload_complete_gtfs(
         print(f"Complete GTFS Data Reload ({cfg.display_name})")
     print("=" * 70)
 
-    source = f"local:{os.path.basename(zip_path)}" if zip_path is not None else None
+    source = (
+        "local:" + re.sub(r"[^A-Za-z0-9._-]", "-", os.path.basename(zip_path))
+        if zip_path is not None
+        else None
+    )
     if zip_path is not None:
         with open(zip_path, "rb") as fh:
             zip_bytes = fh.read()
@@ -862,7 +875,7 @@ def reload_complete_gtfs(
         s3_client = boto3.client("s3")
 
     if archive_only:
-        feed_version = feed_version_from_gtfs(parse_gtfs_zip(zip_bytes, cfg))
+        feed_version = feed_version_from_zip(zip_bytes)
         uri = ensure_gtfs_zip_archived(
             s3_client, cfg, zip_bytes, content_sha, feed_version, source=source
         )
