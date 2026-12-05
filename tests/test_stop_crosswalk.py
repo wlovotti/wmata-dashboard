@@ -30,6 +30,7 @@ def _build(old, new, **kw):
 
 
 def test_exact_match():
+    """An old stop whose code equals a new id maps to it with zero movement."""
     rows, summary = _build([_old("A1", "1001")], [_new("1001")])
     assert rows[0]["old_stop_id"] == "A1"
     assert rows[0]["stop_code"] == "1001"
@@ -42,6 +43,7 @@ def test_exact_match():
 
 
 def test_unmatched_old_code():
+    """An old code absent from the new snapshot yields a NULL new id and is listed."""
     rows, summary = _build([_old("A1", "1001"), _old("A2", "9999")], [_new("1001")])
     by = {r["old_stop_id"]: r for r in rows}
     assert by["A2"]["new_stop_id"] is None
@@ -51,11 +53,13 @@ def test_unmatched_old_code():
 
 
 def test_new_only_id():
+    """A new id with no old stop is reported as new-only."""
     _, summary = _build([_old("A1", "1001")], [_new("1001"), _new("2002")])
     assert summary.new_only == ["2002"]
 
 
 def test_moved_flag_at_threshold():
+    """Movement is flagged only when strictly greater than the threshold."""
     base = _old("A1", "1001", 38.9, -77.0)
     # 0.0005 deg lat is about 55.6 m (moved); 0.0004 about 44.5 m (not moved).
     far, _ = _build([base], [_new("1001", 38.9005, -77.0)])
@@ -71,6 +75,7 @@ def test_moved_flag_at_threshold():
 
 
 def test_duplicate_and_blank_codes_reported_not_picked():
+    """Blank and shared old codes are never matched and are reported."""
     old = [
         _old("A1", "1001"),
         _old("A2", "1001"),
@@ -93,12 +98,14 @@ def test_duplicate_and_blank_codes_reported_not_picked():
 
 
 def test_duplicate_old_stop_id_reported():
+    """A repeated old stop_id keeps one row and is reported."""
     rows, summary = _build([_old("A1", "1001"), _old("A1", "1001")], [_new("1001")])
     assert len(rows) == 1
     assert summary.duplicate_old_ids == ["A1"]
 
 
 def test_summary_lines_mention_counts():
+    """The printable summary includes the matched count and percent."""
     _, summary = _build([_old("A1", "1001")], [_new("1001")])
     out = "\n".join(summary.lines())
     assert "matched" in out and "100.0" in out
@@ -158,6 +165,7 @@ def two_snaps(pg_session):
 
 
 def test_dry_run_writes_nothing(two_snaps, capsys):
+    """A dry run prints the summary and writes no rows."""
     session, old, new = two_snaps
     before = _table_exists(session)
     rc = cli.run(session, "wmata", old, new, apply=False)
@@ -168,6 +176,7 @@ def test_dry_run_writes_nothing(two_snaps, capsys):
 
 
 def test_apply_writes(two_snaps):
+    """--apply writes one row per old stop with the expected values."""
     session, old, new = two_snaps
     assert cli.run(session, "wmata", old, new, apply=True) == 0
     assert _count(session) == 100
@@ -181,6 +190,7 @@ def test_apply_writes(two_snaps):
 
 
 def test_reapply_requires_replace(two_snaps):
+    """A second apply for the same epoch refuses unless replace is set."""
     session, old, new = two_snaps
     assert cli.run(session, "wmata", old, new, apply=True) == 0
     assert cli.run(session, "wmata", old, new, apply=True) != 0
@@ -196,6 +206,7 @@ def test_reapply_requires_replace(two_snaps):
 
 
 def test_refuses_below_min_match(pg_session):
+    """A match rate below the minimum refuses and writes nothing."""
     old = _snap(pg_session, datetime(2026, 11, 1, 12))
     new = _snap(pg_session, datetime(2026, 12, 9, 15))
     for i in range(100):
@@ -208,6 +219,7 @@ def test_refuses_below_min_match(pg_session):
 
 
 def test_refuses_same_epoch_side(pg_session):
+    """Snapshots on the same side of the epoch are refused."""
     a = _snap(pg_session, datetime(2026, 10, 1, 12))
     b = _snap(pg_session, datetime(2026, 11, 1, 12))
     assert cli.run(pg_session, "wmata", a, b, apply=True) != 0
@@ -218,17 +230,66 @@ def test_refuses_same_epoch_side(pg_session):
 
 
 def test_refuses_reversed_order(pg_session):
+    """Passing the new snapshot as old is refused."""
     old = _snap(pg_session, datetime(2026, 11, 1, 12))
     new = _snap(pg_session, datetime(2026, 12, 9, 15))
     assert cli.run(pg_session, "wmata", new, old, apply=True) != 0
 
 
 def test_default_snapshot_choice(pg_session):
-    _snap(pg_session, datetime(2026, 10, 1, 12))
+    """Defaults are the newest snapshot on each side of the epoch."""
+    for when in (datetime(2026, 10, 1, 12), datetime(2026, 12, 9, 15)):
+        _stop(pg_session, _snap(pg_session, when), "S1", "S1")
     b = _snap(pg_session, datetime(2026, 11, 1, 12))
-    _snap(pg_session, datetime(2026, 12, 9, 15))
     d = _snap(pg_session, datetime(2026, 12, 20, 12))
+    _stop(pg_session, b, "S1", "S1")
+    _stop(pg_session, d, "S1", "S1")
+    pg_session.flush()
     from src.agency_config import load_agency_config
 
     cfg = load_agency_config("wmata")
     assert cli.choose_default_snapshots(pg_session, cfg) == (b, d)
+
+
+def test_new_id_shared_by_duplicate_old_codes_not_new_only():
+    """A new id left unmatched by duplicate old codes is reported separately."""
+    old = [_old("A1", "1001"), _old("A2", "1001")]
+    _, summary = _build(old, [_new("1001"), _new("2002")])
+    assert summary.new_only == ["2002"]
+    assert summary.new_unmatched_by_duplicate == ["1001"]
+
+
+def test_old_snapshot_already_renumbered_is_detected():
+    """An old snapshot whose stop_id equals stop_code looks renumbered."""
+    old = [_old("1001", "1001"), _old("1002", "1002")]
+    _, summary = _build(old, [_new("1001"), _new("1002")])
+    assert summary.old_looks_renumbered
+    _, ok = _build([_old("A1", "1001")], [_new("1001")])
+    assert not ok.old_looks_renumbered
+
+
+def test_refuses_when_old_snapshot_already_renumbered(pg_session):
+    """The CLI refuses an identity crosswalk built from a mis-dated old feed."""
+    old = _snap(pg_session, datetime(2026, 11, 1, 12))
+    new = _snap(pg_session, datetime(2026, 12, 9, 15))
+    for i in range(100):
+        _stop(pg_session, old, str(1000 + i), str(1000 + i))
+        _stop(pg_session, new, str(1000 + i), str(1000 + i))
+    pg_session.flush()
+    assert cli.run(pg_session, "wmata", old, new, apply=True) != 0
+    assert _count(pg_session) == 0
+
+
+def test_default_snapshot_choice_skips_empty_snapshots(pg_session):
+    """The default picker ignores snapshots that have no stop rows."""
+    good_old = _snap(pg_session, datetime(2026, 11, 1, 12))
+    _stop(pg_session, good_old, "A1", "1001")
+    _snap(pg_session, datetime(2026, 11, 20, 12))  # newer but empty
+    good_new = _snap(pg_session, datetime(2026, 12, 9, 15))
+    _stop(pg_session, good_new, "1001", "1001")
+    _snap(pg_session, datetime(2026, 12, 20, 12))  # newer but empty
+    pg_session.flush()
+    from src.agency_config import load_agency_config
+
+    cfg = load_agency_config("wmata")
+    assert cli.choose_default_snapshots(pg_session, cfg) == (good_old, good_new)

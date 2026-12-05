@@ -1911,6 +1911,15 @@ GTFS step). Before that no post-epoch snapshot exists and the tool refuses.
 already dumps the aggregates, or run `scripts/backup_full_db.py`). The table is
 new, so nothing existing is altered; `--apply` creates it if absent.
 
+**No separate migration script.** `--apply` creates `stop_id_crosswalk` itself
+(`CREATE TABLE IF NOT EXISTS` semantics), following the precedent of
+`scripts/generate_route_diagnosis.py`, which creates its table with
+`Base.metadata.create_all`. Consequently a manual
+`scripts/check_schema_drift.py` against the live WMATA DB reports this table
+missing until the owner has run `--apply`, and against `sfmta_dashboard` it
+always will (SFMTA has no id epochs, so the table is never built there). CI is
+unaffected: the schema comes from the models.
+
 ```bash
 # dry run: picks the newest snapshot before / on-or-after the epoch, prints
 # matched %, unmatched old ids, new-only ids, moved stops, duplicate/blank codes
@@ -1924,10 +1933,16 @@ uv run python scripts/build_stop_crosswalk.py --agency wmata --old-snapshot N --
 It exits 1 and writes nothing when under `--min-match-pct` (default 99.0; the
 QA feed measured 99.88%) of old stops match, when the snapshots are not on
 adjacent sides of one id epoch, or when that epoch already has rows and
-`--replace` was not given. Old stops with a blank or shared `stop_code` are
+`--replace` was not given. It also refuses when the old snapshot already looks renumbered (most old
+rows have `stop_id == stop_code`, or most old ids exist as new ids): a feed
+loaded on/after the epoch would otherwise give an identity crosswalk that
+passes the 99% gate. Default snapshot choice skips snapshots with no stop
+rows. Old stops with a blank or shared `stop_code` are
 never matched (listed in the summary, counted against the match percentage).
 Writes are one transaction. Expect about 9 old codes unmatched, 41 new-only
-ids, and 49 stops moved more than 50 m.
+ids, and 49 stops moved more than 50 m. A new id whose code is shared by
+several old stops is counted separately ("new ids left unmatched by duplicate
+old codes"), not as new-only.
 
 **Example ad hoc join** (a pre-epoch stop's events carried onto the new id):
 

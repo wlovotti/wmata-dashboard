@@ -1572,5 +1572,5 @@ class StopIdCrosswalk(Base):
     created_at = Column(DateTime, nullable=False, default=utcnow_naive)  # naive UTC
 
     __table_args__ = (
-        PrimaryKeyConstraint("epoch_date", "old_stop_id", name="uq_stop_id_crosswalk"),
+        PrimaryKeyConstraint("epoch_date", "old_stop_id", name="pk_stop_id_crosswalk"),
     )

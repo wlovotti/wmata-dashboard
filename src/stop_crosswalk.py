@@ -50,6 +50,24 @@ class CrosswalkSummary:
     duplicate_codes: dict[str, list[str]] = field(default_factory=dict)
     duplicate_old_ids: list[str] = field(default_factory=list)
     duplicate_new_ids: list[str] = field(default_factory=list)
+    new_unmatched_by_duplicate: list[str] = field(default_factory=list)
+    identity_old: int = 0  # old stops whose stop_id already equals their stop_code
+    shared_ids: int = 0  # old stop_ids that also exist as new stop_ids
+
+    RENUMBERED_FRACTION = 0.5
+
+    @property
+    def old_looks_renumbered(self) -> bool:
+        """True when the "old" snapshot already looks post-epoch.
+
+        Most old rows having ``stop_id == stop_code``, or most old stop_ids
+        also being new stop_ids, means the feed was loaded after the renumber
+        and the crosswalk would be a meaningless identity map.
+        """
+        if not self.total_old:
+            return False
+        limit = self.RENUMBERED_FRACTION * self.total_old
+        return self.identity_old > limit or self.shared_ids > limit
 
     @property
     def match_pct(self) -> float:
@@ -70,6 +88,9 @@ class CrosswalkSummary:
             f"matched:              {self.matched} ({self.match_pct:.2f}%)",
             f"unmatched old:        {len(self.unmatched_old)}",
             f"new-only ids:         {len(self.new_only)}",
+            f"new ids left unmatched by duplicate old codes: {len(self.new_unmatched_by_duplicate)}",
+            f"old stops already stop_id == stop_code: {self.identity_old}",
+            f"old stop_ids also present as new ids: {self.shared_ids}",
             f"moved > {self.moved_threshold_m:g} m:       {self.moved}",
             f"blank old codes:      {len(self.blank_codes)}",
             f"duplicate old codes:  {len(self.duplicate_codes)}",
@@ -191,5 +212,15 @@ def build_crosswalk(
         )
 
     summary.total_old = len(rows)
-    summary.new_only = [sid for sid in new_by_id if sid not in matched_new]
+    summary.identity_old = sum(
+        1 for sid, st in old_by_id.items() if _clean(st.get("stop_code")) == sid
+    )
+    summary.shared_ids = sum(1 for sid in old_by_id if sid in new_by_id)
+    for sid in new_by_id:
+        if sid in matched_new:
+            continue
+        if sid in summary.duplicate_codes:
+            summary.new_unmatched_by_duplicate.append(sid)
+        else:
+            summary.new_only.append(sid)
     return rows, summary

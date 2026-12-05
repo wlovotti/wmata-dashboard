@@ -94,13 +94,14 @@ def choose_default_snapshots(session, cfg: AgencyConfig) -> tuple[int, int]:
     if not cfg.id_epochs:
         raise ValueError(f"agency {cfg.name!r} has no id_epochs configured")
     after = len(cfg.id_epochs)
-    sides = _snapshot_sides(session, cfg)
+    with_stops = {sid for (sid,) in session.query(Stop.snapshot_id).distinct().all()}
+    sides = [(sid, side) for sid, side in _snapshot_sides(session, cfg) if sid in with_stops]
     new = next((sid for sid, side in sides if side == after), None)
     old = next((sid for sid, side in sides if side == after - 1), None)
     if new is None or old is None:
         raise ValueError(
             f"need a snapshot on each side of id epoch {cfg.id_epochs[-1]}; "
-            f"before={old}, on/after={new} (load the new feed first)"
+            f"before={old}, on/after={new} (load the new feed first; snapshots with no stop rows are skipped)"
         )
     return old, new
 
@@ -185,6 +186,16 @@ def run(
     for line in summary.lines():
         print(line)
 
+    if summary.old_looks_renumbered:
+        print(
+            "REFUSED: the old snapshot already looks renumbered "
+            f"({summary.identity_old} of {summary.total_old} old stops have stop_id == stop_code, "
+            f"{summary.shared_ids} old stop_ids also exist as new ids); "
+            "it was probably loaded on/after the epoch. Pick an earlier --old-snapshot.",
+            file=sys.stderr,
+        )
+        return 1
+
     if summary.match_pct < min_match_pct:
         print(
             f"REFUSED: match {summary.match_pct:.2f}% is below --min-match-pct {min_match_pct:g}",
@@ -219,7 +230,7 @@ def run(
         session,
         StopIdCrosswalk,
         rows,
-        constraint_name="uq_stop_id_crosswalk",
+        constraint_name="pk_stop_id_crosswalk",
         update_cols=UPDATE_COLS,
         commit=False,
     )
