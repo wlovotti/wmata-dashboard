@@ -533,3 +533,95 @@ def test_download_error_never_leaks_the_query_param_api_key(monkeypatch):
             _download_gtfs_zip(cfg)
         assert encoded not in str(excinfo.value)
         assert "<redacted>" in str(excinfo.value)
+
+
+@pytest.mark.smoke
+def test_archive_only_uploads_and_makes_no_db_writes(db_session, monkeypatch):
+    """archive_only=True uploads the exact zip and returns before any DB access."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _no_db(db_url=None):
+        """Fail if the DB is touched at all."""
+        raise AssertionError("archive-only must not open a DB session")
+
+    monkeypatch.setattr(reload_module, "get_session", _no_db)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(agency="wmata", archive_only=True, s3_client=s3) is None
+    )
+    assert applied == []
+    [(bucket, key)] = list(s3.objects)
+    assert key.startswith("gtfs-archive/wmata/")
+    assert s3.objects[(bucket, key)]["Body"] == zip_bytes
+
+
+@pytest.mark.smoke
+def test_archive_only_rejects_no_archive():
+    """archive_only with archive=False is contradictory and raises."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(ValueError, match="archive"):
+        reload_module.reload_complete_gtfs(agency="wmata", archive=False, archive_only=True)
+
+
+@pytest.mark.smoke
+def test_cli_rejects_archive_only_with_no_archive(monkeypatch):
+    """The argparse layer refuses --archive-only --no-archive (exit 2)."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(SystemExit) as exc:
+        reload_module.parse_cli_args(["--archive-only", "--no-archive"])
+    assert exc.value.code == 2
+    ns = reload_module.parse_cli_args(["--zip-path", "x.zip", "--archive-only"])
+    assert ns.zip_path == "x.zip" and ns.archive_only
+
+
+@pytest.mark.smoke
+def test_zip_path_loads_local_zip_without_downloading(db_session, monkeypatch, tmp_path):
+    """zip_path replaces the download but still hashes, archives and applies."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+
+    def _no_download(cfg):
+        """Fail if the network download runs."""
+        raise AssertionError("--zip-path must not download")
+
+    monkeypatch.setattr(reload_module, "_download_gtfs_zip", _no_download)
+    local = tmp_path / "qa.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(local), s3_client=s3) == 8
+    )
+    [(bucket, key)] = list(s3.objects)
+    assert s3.objects[(bucket, key)]["Body"] == zip_bytes
+    assert applied[0]["archive_uri"] == f"s3://{bucket}/{key}"
+    assert applied[0]["content_sha256"] == reload_module.gtfs_content_sha256(zip_bytes)
+
+
+@pytest.mark.smoke
+def test_zip_path_with_no_archive_skips_upload(db_session, monkeypatch, tmp_path):
+    """zip_path + archive=False loads locally with no S3 traffic."""
+    reload_module, zip_bytes, applied = _stub_reload(monkeypatch, db_session, current_notes=None)
+    local = tmp_path / "qa.zip"
+    local.write_bytes(zip_bytes)
+    s3 = _FakeS3()
+
+    assert (
+        reload_module.reload_complete_gtfs(
+            agency="wmata", zip_path=str(local), archive=False, s3_client=s3
+        )
+        == 8
+    )
+    assert s3.calls == []
+    assert applied[0]["archive_uri"] is None
+
+
+@pytest.mark.smoke
+def test_zip_path_missing_file_raises(tmp_path):
+    """A nonexistent --zip-path fails fast with a clear error."""
+    import scripts.reload_gtfs_complete as reload_module
+
+    with pytest.raises(FileNotFoundError):
+        reload_module.reload_complete_gtfs(agency="wmata", zip_path=str(tmp_path / "nope.zip"))

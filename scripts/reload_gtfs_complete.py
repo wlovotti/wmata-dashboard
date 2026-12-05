@@ -74,6 +74,8 @@ Usage:
   uv run python scripts/reload_gtfs_complete.py --agency sfmta
   uv run python scripts/reload_gtfs_complete.py --force        # load even if unchanged
   uv run python scripts/reload_gtfs_complete.py --no-archive   # skip the S3 copy (logged)
+  uv run python scripts/reload_gtfs_complete.py --archive-only # archive the zip to S3, no DB write
+  uv run python scripts/reload_gtfs_complete.py --zip-path feed.zip  # load a local zip (rehearsal)
 """
 
 import argparse
@@ -787,6 +789,8 @@ def reload_complete_gtfs(
     force: bool = False,
     archive: bool = True,
     s3_client=None,
+    archive_only: bool = False,
+    zip_path: str | None = None,
 ) -> int | None:
     """Download an agency's GTFS feed, archive it, and apply it in one transaction.
 
@@ -800,17 +804,29 @@ def reload_complete_gtfs(
             ``False`` skips the upload — an explicit operator choice that
             is logged loudly.
         s3_client: Injected boto3 S3 client (tests); built lazily when None.
+        archive_only: Download (or read), hash and upload the zip to S3,
+            then return before any DB access. Incompatible with
+            ``archive=False``.
+        zip_path: Load this local zip instead of downloading; it still
+            goes through the same hash / archive / transaction path.
 
     Returns:
-        The new snapshot_id, or None when the feed was unchanged and no
-        snapshot was created.
+        The new snapshot_id, or None when the feed was unchanged (or
+        ``archive_only``) and no snapshot was created.
     """
+    if archive_only and not archive:
+        raise ValueError("archive_only contradicts archive=False (--no-archive)")
     cfg = load_agency_config(agency)
     print("=" * 70)
     print(f"Complete GTFS Data Reload ({cfg.display_name})")
     print("=" * 70)
 
-    zip_bytes = _download_gtfs_zip(cfg)
+    if zip_path is not None:
+        with open(zip_path, "rb") as fh:
+            zip_bytes = fh.read()
+        print(f"\nUsing local GTFS zip {zip_path} ({len(zip_bytes):,} bytes); not downloading.")
+    else:
+        zip_bytes = _download_gtfs_zip(cfg)
     content_sha = gtfs_content_sha256(zip_bytes)
     print(f"  content_sha256={content_sha}")
 
@@ -818,6 +834,12 @@ def reload_complete_gtfs(
         import boto3
 
         s3_client = boto3.client("s3")
+
+    if archive_only:
+        feed_version = feed_version_from_gtfs(parse_gtfs_zip(zip_bytes, cfg))
+        uri = ensure_gtfs_zip_archived(s3_client, cfg, zip_bytes, content_sha, feed_version)
+        print(f"\n✓ --archive-only: zip is at {uri}; database not touched.")
+        return None
 
     db = get_session(db_url=resolve_agency_db_url(cfg))
     try:
@@ -896,7 +918,8 @@ def reload_complete_gtfs(
         db.close()
 
 
-if __name__ == "__main__":
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse the command line (``argv`` defaults to ``sys.argv[1:]``)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--agency",
@@ -913,7 +936,27 @@ if __name__ == "__main__":
         action="store_true",
         help="Skip uploading the downloaded zip to S3 (the DB becomes the only copy).",
     )
-    cli_args = parser.parse_args()
+    parser.add_argument(
+        "--archive-only",
+        action="store_true",
+        help="Download, hash and upload the zip to S3 gtfs-archive/, then exit before any DB write.",
+    )
+    parser.add_argument(
+        "--zip-path",
+        help="Load from this local zip instead of downloading (same hash/archive/transaction path).",
+    )
+    args = parser.parse_args(argv)
+    if args.archive_only and args.no_archive:
+        parser.error("--archive-only and --no-archive are contradictory")
+    return args
+
+
+if __name__ == "__main__":
+    cli_args = parse_cli_args()
     reload_complete_gtfs(
-        agency=cli_args.agency, force=cli_args.force, archive=not cli_args.no_archive
+        agency=cli_args.agency,
+        force=cli_args.force,
+        archive=not cli_args.no_archive,
+        archive_only=cli_args.archive_only,
+        zip_path=cli_args.zip_path,
     )
