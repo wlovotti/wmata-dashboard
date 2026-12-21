@@ -10,8 +10,8 @@ day's aggregates? A day that fails is still materialized, but stamped
 (a collection-outage day's thin PM sample would otherwise stand in for,
 or disproportionately swing, a whole window) and the UI can badge it.
 
-A date is ``complete`` only if it passes BOTH legs of the check
-(:func:`assess_data_quality`):
+A date is ``complete`` only if it passes BOTH of these legs, plus the third
+one below for an agency that needs it (:func:`assess_data_quality`):
 
 1. **Coverage** — the fraction of the local clock-day's minutes that have
    at least one ingest row, unioned across three signals (NOTES-104),
@@ -106,6 +106,20 @@ keep, so there a leg that cannot be assessed counts as a failure: a day
 is certified ``complete`` only on evidence from both feeds. (In
 ``refresh_by_day`` both are present at first stamp — a failed VP load or
 replay stops the date before it is derived.)
+
+3. **Post-midnight tail** (issue #304) — only for an agency with
+   ``completeness.post_midnight_filed_next_day`` (SFMTA). Its feed reports
+   a trip scheduled at or after 24:00 of service date D with ``start_date``
+   D+1, so those rows are keyed to D+1 and only D+1's derive re-anchors
+   them onto D. Feed polling can be flawless while D still lacks its tail,
+   so the evidence is ``trip_update_state`` for service date D+1: any row
+   with ``derived_at`` set passes; rows but none derived fails; no rows is
+   not assessable (same prior rule as above: fails a first stamp, keeps a
+   prior one). It is not a coverage input, so its absence never stops
+   coverage being re-measured. ``run_daily_batch`` derives D+1 before it
+   re-aggregates D, which promotes D. So the newest SFMTA day is always
+   ``partial`` until the next day is derived. If D's own inputs are pruned
+   before D+1 is derived, D keeps ``partial``; re-derive D and D+1.
 
 ``trip_update_snapshots`` has been retired (Phase F, PR #155) and plays
 no part here.
@@ -620,6 +634,68 @@ def vehicle_position_feed_gap(
 
 
 @dataclass(frozen=True)
+class PostMidnightLeg:
+    """Whether the next day's derive, which writes this date's tail, has run (#304).
+
+    Attributes:
+        next_date: The service date (D+1) the feed files D's post-midnight
+            trips under.
+        assessable: False when there is no ``trip_update_state`` for
+            ``next_date`` at all.
+        derived: True when at least one of those rows has ``derived_at``.
+    """
+
+    next_date: date_type
+    assessable: bool
+    derived: bool = False
+
+    @property
+    def problem(self) -> str:
+        """Why the date is provisional (empty when the leg passes)."""
+        if self.derived:
+            return ""
+        why = (
+            f"trip_update_state for {self.next_date} is not derived"
+            if self.assessable
+            else f"no trip_update_state for {self.next_date}"
+        )
+        return (
+            f"post-midnight trips not derived yet: provisional until {self.next_date} "
+            f"is derived ({why})"
+        )
+
+    def describe(self) -> str:
+        """One-line human-readable summary for logs and the restamp report."""
+        return self.problem or f"post-midnight trips derived with {self.next_date}"
+
+
+def post_midnight_leg(db: Session, service_date: date_type) -> PostMidnightLeg:
+    """Look up whether ``service_date + 1`` has been derived (issue #304).
+
+    ``derived_at`` is set only by the trip-update derive of the row's own
+    service date, and the replay upsert never touches it.
+
+    Args:
+        db: SQLAlchemy session.
+        service_date: The date being stamped.
+
+    Returns:
+        A :class:`PostMidnightLeg` for the following service date.
+    """
+    next_date = service_date + timedelta(days=1)
+    derived = db.execute(
+        text(
+            "SELECT 1 FROM trip_update_state "
+            "WHERE service_date = :sd AND derived_at IS NOT NULL LIMIT 1"
+        ),
+        {"sd": next_date},
+    ).first()
+    if derived is not None:
+        return PostMidnightLeg(next_date, assessable=True, derived=True)
+    return PostMidnightLeg(next_date, assessable=has_trip_update_signal(db, next_date))
+
+
+@dataclass(frozen=True)
 class QualityDecision:
     """The ``data_quality`` stamp for one date and everything that decided it.
 
@@ -634,7 +710,9 @@ class QualityDecision:
             ``coverage_pct`` back; tools that must not touch rows whose
             stamp is unchanged (the restamp CLI) check this flag.
         kept: True when the prior stamp was kept because a leg could not be
-            assessed (the stamp is neither demoted nor upgraded).
+            assessed (the stamp is neither demoted nor upgraded). With
+            ``coverage_measured`` also True, only the post-midnight leg was
+            missing and the fresh coverage is stored.
         measured_coverage: The raw coverage measured now, for disclosure
             (understated when inputs are pruned).
         threshold: Coverage threshold applied.
@@ -643,6 +721,8 @@ class QualityDecision:
         vehicle_position_gap: Vehicle-position gap leg.
         reasons: Why the date is ``partial`` (empty when complete or kept).
         not_assessed: Legs that could not be assessed, with the reason.
+        post_midnight: The post-midnight tail leg (#304); None for an agency
+            it does not apply to.
     """
 
     data_quality: str
@@ -656,6 +736,7 @@ class QualityDecision:
     vehicle_position_gap: FeedGap
     reasons: tuple[str, ...] = field(default_factory=tuple)
     not_assessed: tuple[str, ...] = field(default_factory=tuple)
+    post_midnight: PostMidnightLeg | None = None
 
     @classmethod
     def fixed(
@@ -693,6 +774,8 @@ class QualityDecision:
             self.vehicle_position_gap.describe(),
             f"gap limit {self.feed_gap_max_minutes} min",
         ]
+        if self.post_midnight is not None:
+            parts.append(self.post_midnight.describe())
         if self.reasons:
             parts.append("partial because: " + "; ".join(self.reasons))
         return " | ".join(parts)
@@ -725,8 +808,13 @@ def assess_data_quality(
        replaced by an understated number.)
     3. Otherwise, if every leg was assessed, the date is ``complete``.
     4. Otherwise (a prior exists, a leg is not assessable, and nothing
-       assessed failed) the prior stamp and its stored coverage are kept
-       (``kept``) — never demoted for missing inputs, never upgraded.
+       assessed failed) the prior stamp is kept (``kept``) — never demoted
+       for missing inputs, never upgraded. Its stored coverage is kept too
+       when a gap leg is the missing one.
+
+    With ``gap_policy.post_midnight_filed_next_day`` the post-midnight leg
+    (:func:`post_midnight_leg`, issue #304) takes part in rules 2-4. It does
+    not decide whether coverage is re-measured.
 
     This keeps the NOTES-104 retention rule (an earned ``complete`` is not
     demoted once its trip-update rows are pruned) and extends it to the gap
@@ -757,6 +845,10 @@ def assess_data_quality(
     if not coverage_measured:
         not_assessed += ("coverage: an input is missing; stored value kept",)
 
+    tail = post_midnight_leg(db, service_date) if policy.post_midnight_filed_next_day else None
+    if tail is not None and not tail.assessable:
+        not_assessed += (f"post_midnight: {tail.problem}",)
+
     reasons: list[str] = []
     if coverage_measured and pct < threshold:
         reasons.append(f"coverage {pct:.3f} < threshold {threshold:.3f}")
@@ -766,6 +858,8 @@ def assess_data_quality(
                 f"{g.feed} gap {g.longest_gap_min:.0f} min > {policy.feed_gap_max_minutes} min "
                 f"({g.gap_start_utc:%Y-%m-%d %H:%M}Z-{g.gap_end_utc:%H:%M}Z)"
             )
+    if tail is not None and tail.assessable and not tail.derived:
+        reasons.append(tail.problem)
     if prior is None:
         # First stamp: nothing earned to keep, so missing evidence fails.
         reasons.extend(
@@ -773,6 +867,8 @@ def assess_data_quality(
             for g in (tu_gap, vp_gap)
             if not g.assessable
         )
+        if tail is not None and not tail.assessable:
+            reasons.append(tail.problem)
 
     stored = pct if coverage_measured else prior[1]
     common = {
@@ -782,13 +878,19 @@ def assess_data_quality(
         "trip_update_gap": tu_gap,
         "vehicle_position_gap": vp_gap,
         "not_assessed": not_assessed,
+        "post_midnight": tail,
     }
     if reasons:
         return QualityDecision(
             "partial", stored, coverage_measured, False, reasons=tuple(reasons), **common
         )
-    if all_assessable:
+    tail_assessable = tail is None or tail.assessable
+    if all_assessable and tail_assessable:
         return QualityDecision("complete", stored, coverage_measured, False, **common)
+    # Kept. When only the post-midnight leg is missing, coverage was measured
+    # on every input it has, so the fresh value is the one to store.
+    if all_assessable:
+        return QualityDecision(prior[0], stored, True, True, **common)
     return QualityDecision(prior[0], prior[1], False, True, **common)
 
 

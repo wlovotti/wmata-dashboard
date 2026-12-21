@@ -114,9 +114,12 @@ def test_vp_and_s3_fields_load_for_both_agencies():
 
 
 def test_completeness_block_loads_for_both_agencies():
-    """Both agency YAMLs carry the investigated defaults (90 min, 05-24)."""
-    for name in ("wmata", "sfmta"):
-        assert load_agency_config(name).completeness == CompletenessPolicy(90, 5, 24)
+    """Both agency YAMLs carry the investigated gap defaults (90 min, 05-24).
+
+    Only SFMTA's feed files post-midnight trips under the next day (#304).
+    """
+    assert load_agency_config("wmata").completeness == CompletenessPolicy(90, 5, 24, False)
+    assert load_agency_config("sfmta").completeness == CompletenessPolicy(90, 5, 24, True)
 
 
 def test_parse_completeness_defaults_and_overrides():
@@ -127,6 +130,9 @@ def test_parse_completeness_defaults_and_overrides():
     assert parse_completeness(
         {"service_start_hour": 0, "service_end_hour": 24}
     ) == CompletenessPolicy(90, 0, 24)
+    assert parse_completeness({"post_midnight_filed_next_day": True}) == CompletenessPolicy(
+        90, 5, 24, True
+    )
 
 
 @pytest.mark.parametrize(
@@ -138,6 +144,8 @@ def test_parse_completeness_defaults_and_overrides():
         ({"feed_gap_max_minutes": True}, "must be an integer"),
         ({"service_start_hour": None}, "must be an integer"),
         ({"feed_gap_max_minutes": 0}, "must be positive"),
+        ({"post_midnight_filed_next_day": "true"}, "must be a boolean"),
+        ({"post_midnight_filed_next_day": 1}, "must be a boolean"),
         ({"service_start_hour": -1}, "0 <= start < end <= 24"),
         ({"service_end_hour": 25}, "0 <= start < end <= 24"),
         ({"service_start_hour": 10, "service_end_hour": 10}, "0 <= start < end <= 24"),

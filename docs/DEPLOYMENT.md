@@ -1241,7 +1241,8 @@ WMATA, 0.533 SFMTA) AND (2) neither feed is silent for more than
 `service_start_hour`–`service_end_hour` window (05–24), both set per
 agency in `config/agencies/*.yaml` (issue #270: the coverage union alone
 missed a 5.7 h Muni trip-update outage on 2026-10-21 and can never see a
-single-feed outage at WMATA). The trip-update leg reads D's own
+single-feed outage at WMATA). SFMTA dates also need (3) the next date
+derived (issue #304, "newest derived SFMTA date" below). The trip-update leg reads D's own
 `trip_update_state` rows, the VP leg distinct `vehicle_positions.collected_at`.
 Whether an absent leg means "the feed delivered nothing" or "the rows
 were pruned" (state and raw VP are kept 7 days) is read from the
@@ -1349,8 +1350,16 @@ and re-aggregates D. Until D+1 is derived, D is missing that tail: about
 weekday (SFMTA 2026-10-19 without its tail: 311,842 rows, 0.914; with it,
 about 326k and 0.95). Consequences:
 
-- Don't end a scorecard or report period on the latest derived SFMTA
-  date. End it at least one date earlier, or derive the next date first.
+- The newest derived SFMTA date is always stamped `partial` until the
+  next day is derived (issue #304; third completeness leg,
+  `completeness.post_midnight_filed_next_day` in `sfmta.yaml`: some
+  `trip_update_state` row of D+1 has `derived_at`; no D+1 rows never
+  changes an existing stamp). Scorecards exclude non-`complete` dates, so
+  a report period needs the refresh to run through the day after its last
+  date.
+- If D's own state or VP is pruned before D+1 is derived (e.g. an
+  `--end` backfill of old dates), D keeps `partial`: re-derive both with
+  `--start D --end D+1 --force`.
 - A single-date `--force` re-derive of D run *after* D+1 rewrites D-1's
   tail (re-anchored from D's own raw data) and leaves D's tail, which
   D+1's derive wrote, alone. Before the #279 fix the stale-key delete

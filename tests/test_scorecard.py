@@ -1197,6 +1197,17 @@ def test_completeness_rule_reads_configured_values():
     text = sc.completeness_rule_text({"completeness": sfmta, "timezone": "America/Los_Angeles"})
     assert "ingest coverage >= 0.533, i.e. 0.80 x the 0.667 ceiling" in text
     assert "silent for more than 90 minutes between 05:00-24:00 Pacific" in text
+    # The next-day requirement (#304) is stated for SFMTA only, and only when recorded.
+    assert sfmta["post_midnight_filed_next_day"] is True
+    assert wmata["post_midnight_filed_next_day"] is False
+    section = {"completeness": sfmta, "timezone": "America/Los_Angeles"}
+    assert "the next day has also been derived" in text
+    assert "next-day test" in sc._data_quality_rule_sentence(section)
+    older = {k: v for k, v in sfmta.items() if k != "post_midnight_filed_next_day"}
+    for rule in (older, wmata):
+        plain = {"completeness": rule, "timezone": "America/Los_Angeles"}
+        assert "next day" not in sc.completeness_rule_text(plain)
+        assert "next-day" not in sc._data_quality_rule_sentence(plain)
     # Older JSON without the recorded rule keeps the coverage-only wording.
     assert sc.completeness_rule_text({"completeness_threshold": 0.8}) == "ingest coverage >= 0.800"
 

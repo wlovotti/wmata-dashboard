@@ -236,7 +236,13 @@ def upsert_system_metrics_for_date(
     data_quality, pct = decision.data_quality, decision.coverage_pct
     is_complete = data_quality == "complete"
 
-    if decision.kept:
+    if decision.kept and decision.coverage_measured:
+        print(
+            f"  ⚠ System metrics for {service_date_iso}: the next day's state is not "
+            f"available ({'; '.join(decision.not_assessed)}); keeping prior "
+            f"'{data_quality}' stamp"
+        )
+    elif decision.kept:
         # The stamp is preserved but the metrics below are still
         # re-derived from whatever stop_events/runs exist now. If this
         # re-run follows a runs-delete recovery past the raw retention

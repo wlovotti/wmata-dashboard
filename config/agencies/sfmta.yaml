@@ -39,6 +39,10 @@ completeness:
   feed_gap_max_minutes: 90
   service_start_hour: 5
   service_end_hour: 24
+  # 511.org files a trip scheduled at or after 24:00 of service date D with
+  # start_date D+1, so D's after-midnight trips are only written when D+1 is
+  # derived. D stays 'partial' until then (issue #304).
+  post_midnight_filed_next_day: true
 database:
   url_env: SFMTA_DATABASE_URL
 healthcheck:

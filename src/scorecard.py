@@ -1638,7 +1638,9 @@ def completeness_rule(cfg) -> dict:
     ``src.data_completeness.agency_coverage_threshold``). Leg 2 (feed gaps):
     neither feed may be silent longer than ``feed_gap_max_minutes`` between
     ``service_start_hour`` and ``service_end_hour`` agency-local
-    (``AgencyConfig.completeness``, issue #270). All values are read from
+    (``AgencyConfig.completeness``, issue #270).
+    ``post_midnight_filed_next_day`` (issue #304) marks an agency whose dates
+    also wait for the next day to be derived. All values are read from
     ``config/agencies/<agency>.yaml``.
     """
     threshold = agency_coverage_threshold(cfg)
@@ -1651,6 +1653,7 @@ def completeness_rule(cfg) -> dict:
         "service_start_hour": policy.service_start_hour,
         "service_end_hour": policy.service_end_hour,
         "gap_rule_since": COMPLETENESS_GAP_RULE_SINCE,
+        "post_midnight_filed_next_day": policy.post_midnight_filed_next_day,
     }
 
 
@@ -1680,10 +1683,16 @@ def completeness_rule_text(section: dict) -> str:
         else f", i.e. {rule['coverage_target']:.2f} x the {ceiling:.3f} ceiling its polling "
         "cadence allows"
     )
+    tail_note = (
+        "; and, because its feed files trips after midnight under the next day, the next "
+        "day has also been derived"
+        if rule.get("post_midnight_filed_next_day")
+        else ""
+    )
     return (
         f"ingest coverage >= {rule['coverage_threshold']:.3f}{ceiling_note}, and neither the "
         f"trip-update nor the vehicle-position feed silent for more than "
-        f"{rule['feed_gap_max_minutes']} minutes between {_local_window(section)}"
+        f"{rule['feed_gap_max_minutes']} minutes between {_local_window(section)}{tail_note}"
     )
 
 
@@ -2314,12 +2323,15 @@ def _data_quality_rule_sentence(section: dict) -> str:
             f"Completeness threshold for this agency: ingest coverage >= "
             f"{section['completeness_threshold']:.3f}."
         )
+    tail_test = (
+        "the next-day test, " if section["completeness"].get("post_midnight_filed_next_day") else ""
+    )
     return (
         f"Completeness rule for this agency: {completeness_rule_text(section)}. Dates stamped "
         f"before {section['completeness'].get('gap_rule_since', COMPLETENESS_GAP_RULE_SINCE)} "
         "were judged on coverage alone (plus any hand corrections). A date's stored coverage "
         "can sit on either side of the threshold when its stamp was decided by the feed-gap "
-        "test, was hand-corrected, or was kept from an earlier assessment."
+        f"test, {tail_test}was hand-corrected, or was kept from an earlier assessment."
     )
 
 
