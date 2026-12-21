@@ -1277,6 +1277,40 @@ def test_committed_october_report_rerenders_byte_identical():
 
 
 @pytest.mark.smoke
+@pytest.mark.parametrize("month", ["2026-10-01_2026-10-31", "2026-11-01_2026-11-30"])
+def test_committed_reports_rerender_byte_identical(month):
+    """Both committed reports predate the next-day rule and must render unchanged."""
+    from pathlib import Path
+
+    reports = Path(__file__).resolve().parent.parent / "reports"
+    stem = f"scorecard_wmata_{month}"
+    card = json.loads((reports / f"{stem}.json").read_text())
+    assert sc.render_markdown(card) == (reports / f"{stem}.md").read_text()
+
+
+def test_method_text_states_the_next_day_rule_when_recorded():
+    """The Method section names the third test only for reports that carry it (#304)."""
+    from src.agency_config import load_agency_config
+
+    def _section(name: str) -> dict:
+        """A minimal section for one agency, built from its real config."""
+        cfg = load_agency_config(name)
+        return {
+            "display_name": cfg.display_name,
+            "timezone": cfg.timezone,
+            "completeness": sc.completeness_rule(cfg),
+        }
+
+    both = sc._completeness_method_text([_section("wmata"), _section("sfmta")])
+    assert "(3) for SFMTA (Muni)" in both
+    assert "Dates failing any of these tests" in both
+    assert "exists since 2026-12-21: a date stamped before then was not judged on test (3)" in both
+    assert "either test" not in both
+    wmata_only = sc._completeness_method_text([_section("wmata")])
+    assert "Dates failing either test" in wmata_only and "(3)" not in wmata_only
+
+
+@pytest.mark.smoke
 def test_pre_completeness_report_fixture_rerenders_byte_identical():
     """A report JSON from before the completeness / EWT-method blocks still renders verbatim.
 
