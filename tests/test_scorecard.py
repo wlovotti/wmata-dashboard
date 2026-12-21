@@ -4,8 +4,12 @@ All tests run against the in-memory SQLite ``db_session`` fixture; nothing
 touches a real database.
 """
 
+import copy
 import json
+import os
+import subprocess
 from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import event
@@ -1973,3 +1977,275 @@ def test_epoch_held_date_reads_no_is_current_service_sets_and_renders_plainly(db
     text = " ".join(sc._render_feed_versions(section))
     assert "no eligible snapshot (id epoch)" in text
     assert "None" not in text
+
+
+# ---------------------------------------------------------------------------
+# Revision note (issue #285)
+# ---------------------------------------------------------------------------
+
+
+def _committed_november() -> dict:
+    """The committed November 2026 scorecard JSON, as a fresh dict."""
+    reports = Path(__file__).resolve().parent.parent / "reports"
+    return json.loads((reports / "scorecard_wmata_2026-11-01_2026-11-30.json").read_text())
+
+
+def _moved_keys(revision: dict) -> set[tuple]:
+    """``(change, agency, metric, statistic)`` of each entry in a revision's ``moved``."""
+    return {(e["change"], e["agency"], e["metric"], e["statistic"]) for e in revision["moved"]}
+
+
+@pytest.mark.smoke
+def test_revision_lists_only_figures_that_print_differently():
+    """Mean and lowest-day changes are listed with both values; a sub-rounding change is not."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    sd = current["agencies"]["sfmta"]["metrics"]["service_delivered"]
+    sd["mean"] += 0.001  # 93.6% -> 93.7%
+    old_min = dict(sd["min"])
+    sd["min"] = {"value": 0.898, "date": "2026-11-13"}
+    current["agencies"]["wmata"]["metrics"]["otp"]["mean"] += 1e-6  # prints the same
+
+    revision = sc.build_revision(previous, current)
+
+    assert _moved_keys(revision) == {
+        ("changed", "sfmta", "service_delivered", "mean"),
+        ("changed", "sfmta", "service_delivered", "min"),
+    }
+    low = next(e for e in revision["moved"] if e["statistic"] == "min")
+    assert (low["previous"], low["previous_date"]) == (old_min["value"], old_min["date"])
+    assert (low["new"], low["new_date"]) == (0.898, "2026-11-13")
+    assert revision["previous_generated_at_utc"] == previous["generated_at_utc"]
+    assert revision["previous_git_commit"] == previous["provenance"]["git_commit"]
+    assert revision["previous_source_digest"] == previous["provenance"]["source_digest"]
+    assert revision["reason"] is None
+
+
+@pytest.mark.smoke
+def test_revision_lists_a_date_only_change_and_days_included():
+    """Same printed value on another date is a move, as is a different day count."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    metrics = current["agencies"]["wmata"]["metrics"]
+    metrics["otp"]["max"]["date"] = "2026-11-08"
+    metrics["bunching"]["n_days_included"] -= 1
+
+    assert _moved_keys(sc.build_revision(previous, current)) == {
+        ("changed", "wmata", "otp", "max"),
+        ("changed", "wmata", "bunching", "days_included"),
+    }
+
+
+@pytest.mark.smoke
+def test_revision_records_added_and_removed_agencies_and_metrics():
+    """An agency or metric in only one version is recorded as added or removed."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    del current["agencies"]["sfmta"]
+    del previous["agencies"]["wmata"]["metrics"]["bunching"]
+
+    revision = sc.build_revision(previous, current)
+
+    assert _moved_keys(revision) == {
+        ("removed", "sfmta", None, None),
+        ("added", "wmata", "bunching", None),
+    }
+    current["revision"] = revision
+    current["peers"], current["comparison"], current["caveats"] = [], {}, []
+    md = sc.render_markdown(current)
+    assert "- SFMTA (Muni): removed (only in the previous version)" in md
+    assert "- WMATA Metrobus bunching rate: added (not in the previous version)" in md
+
+
+@pytest.mark.smoke
+def test_revision_note_renders_from_the_block_only():
+    """The paragraph sits before Summary, states reason and moves; method defines "moved"."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    sd = current["agencies"]["sfmta"]["metrics"]["service_delivered"]
+    sd["min"] = {"value": 0.898, "date": "2026-11-13"}
+    current["revision"] = sc.build_revision(previous, current, reason="A day was re-derived.")
+
+    md = sc.render_markdown(current)
+
+    head = md[: md.index("## Summary")]
+    assert (
+        "Revision: this report supersedes the version generated 2026-12-02 "
+        "(generator commit `37014f6b2a84`, source digest `b308f9b707514d5f`)." in head
+    )
+    assert "Reason: A day was re-derived." in head
+    old_low = previous["agencies"]["sfmta"]["metrics"]["service_delivered"]["min"]
+    assert (
+        f"- SFMTA (Muni) service delivered, lowest day: "
+        f"{sc.fmt_metric('service_delivered', old_low['value'])} ({old_low['date']}) "
+        "to 89.8% (2026-11-13)" in head
+    )
+    assert "**Revision note.**" in md[md.index("## Method") :]
+
+    del current["revision"]
+    without = sc.render_markdown(current)
+    assert "Revision:" not in without and "**Revision note.**" not in without
+
+
+@pytest.mark.smoke
+def test_unchanged_regeneration_says_nothing_moved():
+    """No printed difference gives an empty list and says so."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    current["revision"] = sc.build_revision(previous, current)
+    assert current["revision"]["moved"] == []
+    md = sc.render_markdown(current)
+    assert "No headline figure changed at the precision shown." in md
+    assert "Reason:" not in md
+
+
+@pytest.mark.smoke
+def test_revision_tolerates_previous_json_without_provenance():
+    """An older JSON with no provenance block still yields a revision and a note."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    del previous["provenance"]
+    current["revision"] = sc.build_revision(previous, current)
+    assert current["revision"]["previous_git_commit"] is None
+    assert current["revision"]["previous_source_digest"] is None
+    assert "(generator commit not recorded, source digest not recorded)" in sc.render_markdown(
+        current
+    )
+
+
+_STEM = "scorecard_wmata_2026-10-01_2026-10-04"
+_CLI_ARGS = ["--start", "2026-10-01", "--end", "2026-10-04", "--no-compare"]
+
+
+def _git_in(repo: Path, *args: str) -> None:
+    """Run git in a scratch repository, independent of the user's configuration."""
+    base = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    base += ["-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}"]
+    subprocess.run([*base, *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def scratch_repo(tmp_path, monkeypatch) -> Path:
+    """A seeded SQLite DB and an empty git repository standing in for the CLI's repo root."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from src.models import Base
+
+    url = f"sqlite:///{tmp_path / 'scorecard.db'}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    _seed(session)
+    session.close()
+    engine.dispose()
+    monkeypatch.setenv("DATABASE_URL", url)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_in(repo, "init", "-q")
+    monkeypatch.setattr(cli, "REPO_ROOT", repo.resolve())
+    return repo
+
+
+def _generate(out: Path, *extra: str) -> dict:
+    """Run the CLI into ``out`` and return the JSON it wrote."""
+    assert cli.main([*_CLI_ARGS, "--out", str(out), *extra]) == 0
+    return json.loads((out / f"{_STEM}.json").read_text())
+
+
+def _publish(repo: Path, otp_mean: float) -> dict:
+    """Generate a report, set its OTP mean to ``otp_mean``, and commit it."""
+    out = repo / "reports"
+    card = _generate(out)
+    card["agencies"]["wmata"]["metrics"]["otp"]["mean"] = otp_mean
+    (out / f"{_STEM}.json").write_text(json.dumps(card))
+    _git_in(repo, "add", "reports")
+    _git_in(repo, "commit", "-q", "-m", "publish")
+    return card
+
+
+@pytest.mark.smoke
+def test_cli_compares_against_committed_version_not_the_file_on_disk(scratch_repo):
+    """Regenerating twice before committing still compares with the published version."""
+    out = scratch_repo / "reports"
+    assert "revision" not in _generate(out)  # nothing committed yet
+    _publish(scratch_repo, 60.0)
+
+    first = _generate(out)
+    second = _generate(out, "--revision-reason", "Data was corrected.")
+
+    for card in (first, second):
+        (entry,) = card["revision"]["moved"]
+        assert (entry["statistic"], entry["previous"]) == ("mean", 60.0)
+        assert entry["new"] == pytest.approx(70.0)
+    assert second["revision"]["reason"] == "Data was corrected."
+    assert "Reason: Data was corrected." in (out / f"{_STEM}.md").read_text()
+
+
+@pytest.mark.smoke
+def test_cli_supersedes_overrides_the_committed_version(scratch_repo, tmp_path):
+    """--supersedes names the previous JSON explicitly, also for an out dir outside the repo."""
+    published = _publish(scratch_repo, 60.0)
+    published["agencies"]["wmata"]["metrics"]["otp"]["mean"] = 50.0
+    named = tmp_path / "named.json"
+    named.write_text(json.dumps(published))
+
+    inside = _generate(scratch_repo / "reports", "--supersedes", str(named))
+    outside = _generate(tmp_path / "out", "--supersedes", str(named))
+
+    assert [e["previous"] for e in inside["revision"]["moved"]] == [50.0]
+    assert [e["previous"] for e in outside["revision"]["moved"]] == [50.0]
+
+
+@pytest.mark.smoke
+def test_cli_out_dir_outside_the_repo_has_no_revision(scratch_repo, tmp_path):
+    """Without a committed counterpart there is nothing to supersede."""
+    _publish(scratch_repo, 60.0)
+    assert "revision" not in _generate(tmp_path / "out")
+
+
+@pytest.mark.smoke
+def test_cli_without_git_has_no_revision(scratch_repo, monkeypatch):
+    """When git is unavailable the report is generated without a revision block."""
+    _publish(scratch_repo, 60.0)
+    monkeypatch.setattr(cli, "_git", lambda *args: None)
+    assert "revision" not in _generate(scratch_repo / "reports")
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "content, message",
+    [
+        (None, "cannot read"),
+        ("not json", "cannot read"),
+        ("[]", "not a scorecard"),
+        ({"period": {"start": "2026-09-01", "end": "2026-09-30"}}, "is for"),
+        ({"subject": "sfmta", "agencies": {"sfmta": {"metrics": {}}}}, "is for"),
+    ],
+)
+def test_cli_supersedes_errors_write_nothing(scratch_repo, tmp_path, capsys, content, message):
+    """A missing, unreadable or mismatched previous JSON is an error and nothing is written."""
+    named = tmp_path / "named.json"
+    if isinstance(content, dict):
+        card = _generate(tmp_path / "seed")
+        named.write_text(json.dumps({**card, **content}))
+    elif content is not None:
+        named.write_text(content)
+    out = tmp_path / "out"
+
+    rc = cli.main([*_CLI_ARGS, "--out", str(out), "--supersedes", str(named)])
+
+    assert rc == 2
+    assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.smoke
+def test_cli_revision_reason_needs_a_superseded_version(scratch_repo, capsys):
+    """--revision-reason with nothing to supersede errors before writing."""
+    out = scratch_repo / "reports"
+    rc = cli.main([*_CLI_ARGS, "--out", str(out), "--revision-reason", "Why."])
+    assert rc == 2
+    assert "--revision-reason" in capsys.readouterr().err
+    assert not out.exists()

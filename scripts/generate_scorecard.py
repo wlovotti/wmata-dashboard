@@ -21,6 +21,14 @@ Usage::
 Outputs ``<out>/scorecard_<agency>_<start>_<end>.md`` and ``.json``.
 Database URLs come from each agency's configured env var
 (``DATABASE_URL`` for WMATA, ``SFMTA_DATABASE_URL`` for SFMTA).
+
+Regenerating a published report: when ``<out>`` is inside the repository and
+``HEAD`` has a JSON of the same name, the new report carries a revision note
+naming that committed version and the headline figures that moved (issue
+#285). The committed version is used, not the file on disk, so regenerating
+twice before committing still compares against the published one.
+``--supersedes PATH`` names the previous JSON instead, and
+``--revision-reason TEXT`` adds one sentence on why, verbatim.
 """
 
 from __future__ import annotations
@@ -41,7 +49,7 @@ from sqlalchemy import create_engine  # noqa: E402
 from sqlalchemy.orm import Session, sessionmaker  # noqa: E402
 
 from src.agency_config import load_agency_config, resolve_agency_db_url  # noqa: E402
-from src.scorecard import build_scorecard, render_markdown  # noqa: E402
+from src.scorecard import build_revision, build_scorecard, render_markdown  # noqa: E402
 from src.timezones import local_today, utcnow_naive  # noqa: E402
 
 
@@ -142,6 +150,59 @@ def build_provenance(out_dir: Path) -> dict:
     }
 
 
+class SupersededError(Exception):
+    """The previous version of a report cannot be used to build a revision note."""
+
+
+def load_superseded(
+    supersedes: Path | None,
+    out_dir: Path,
+    stem: str,
+    subject: str,
+    start: date_type,
+    end: date_type,
+) -> dict | None:
+    """The scorecard JSON this run supersedes, or None when there is none.
+
+    ``supersedes`` names it explicitly. Otherwise it is ``<out_dir>/<stem>.json``
+    as committed at ``HEAD``; no git, an output directory outside the
+    repository, or no committed file all mean None. Raises `SupersededError`
+    when a previous version is found or named but is unreadable, is not a
+    scorecard, or is for another subject or period.
+    """
+    if supersedes is not None:
+        source = str(supersedes)
+        try:
+            text = supersedes.read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise SupersededError(f"cannot read {source}: {exc}") from exc
+    else:
+        try:
+            rel = (out_dir.resolve() / f"{stem}.json").relative_to(REPO_ROOT).as_posix()
+        except ValueError:
+            return None
+        source = f"HEAD:{rel}"
+        text = _git("show", source)
+        if text is None:
+            return None
+    try:
+        previous = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SupersededError(f"cannot read {source}: {exc}") from exc
+    try:
+        found = (previous["subject"], previous["period"]["start"], previous["period"]["end"])
+        previous["agencies"][previous["subject"]]["metrics"]
+    except (KeyError, TypeError) as exc:
+        raise SupersededError(f"{source} is not a scorecard JSON") from exc
+    wanted = (subject, start.isoformat(), end.isoformat())
+    if found != wanted:
+        raise SupersededError(
+            f"{source} is for {found[0]} {found[1]} to {found[2]}, "
+            f"not {wanted[0]} {wanted[1]} to {wanted[2]}"
+        )
+    return previous
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -158,6 +219,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--no-compare", action="store_true", help="Subject agency only, no peer columns"
     )
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "reports", help="Output directory")
+    parser.add_argument(
+        "--supersedes",
+        type=Path,
+        default=None,
+        help="Previous JSON this report replaces (default: the version committed at HEAD)",
+    )
+    parser.add_argument(
+        "--revision-reason",
+        default=None,
+        help="One sentence on why the report was regenerated, printed verbatim",
+    )
     return parser.parse_args(argv)
 
 
@@ -166,6 +238,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.end < args.start:
         print(f"--end {args.end} is before --start {args.start}", file=sys.stderr)
+        return 2
+
+    stem = f"scorecard_{args.agency}_{args.start}_{args.end}"
+    try:
+        previous = load_superseded(
+            args.supersedes, args.out, stem, args.agency, args.start, args.end
+        )
+    except SupersededError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if args.revision_reason is not None and previous is None:
+        print(
+            "--revision-reason given but there is no superseded version "
+            "(none committed at HEAD; name one with --supersedes)",
+            file=sys.stderr,
+        )
         return 2
 
     peers = [] if args.no_compare else (args.compare or ["sfmta"])
@@ -201,8 +289,9 @@ def main(argv: list[str] | None = None) -> int:
             session.close()
 
     scorecard["provenance"] = build_provenance(args.out)
+    if previous is not None:
+        scorecard["revision"] = build_revision(previous, scorecard, args.revision_reason)
     args.out.mkdir(parents=True, exist_ok=True)
-    stem = f"scorecard_{args.agency}_{args.start}_{args.end}"
     json_path = args.out / f"{stem}.json"
     md_path = args.out / f"{stem}.md"
     json_path.write_text(json.dumps(scorecard, indent=2, sort_keys=False) + "\n")
