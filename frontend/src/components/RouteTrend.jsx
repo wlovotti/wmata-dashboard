@@ -103,7 +103,7 @@ function DeltaIndicator({
 /**
  * Custom dot renderer for the Sparkline component.
  *
- * Renders a grey dot for partial-collection days (data_quality='partial')
+ * Renders a grey dot for partial-data days (data_quality='partial')
  * with a tooltip-readable title attribute. Regular days use a small dot
  * only when it is the sole data point in the series (standard recharts
  * behaviour). Partial-day dots are always rendered even when there are
@@ -129,7 +129,7 @@ function SparklineDot({ cx, cy, payload, isSingle }) {
         strokeWidth={1}
         className="sparkline-dot-default-cursor"
       >
-        <title>{`Partial collection — ${pct} coverage`}</title>
+        <title>{`Partial data — ${pct} coverage`}</title>
       </circle>
     )
   }
@@ -154,7 +154,7 @@ function visibleGhostRows(ghostData) {
  *
  * `data` is an array of `{ date, value, data_quality?, coverage_pct? }` rows.
  * Rows where `data_quality === 'partial'` are rendered as grey dots with a
- * hover title "Partial collection — X% coverage"; the line does not connect
+ * hover title "Partial data — X% coverage"; the line does not connect
  * to them so the gap is visible. Rows with `value == null` and no data_quality
  * info are dropped entirely. Strips axes / grid / legend for compact cards.
  *
@@ -265,7 +265,7 @@ function Sparkline({ data, color, valueFormat, height = 60, ghostData = null }) 
               return (
                 <div className={CHART_TOOLTIP_COMPACT_CLASS}>
                   <div>{label}</div>
-                  <div className="text-muted">Partial collection — {pct} coverage</div>
+                  <div className="text-muted">Partial data — {pct} coverage</div>
                 </div>
               )
             }

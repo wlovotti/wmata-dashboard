@@ -106,6 +106,8 @@ def format_plan(plan: RetentionPlan) -> list[str]:
         f"  trip_update_state: {plan.tus_rows:,} rows with service_date < {plan.tus_cutoff} "
         f"{_est(plan, 'trip_update_state', plan.tus_rows)}"
     )
+    for held, why in plan.tus_held.items():
+        lines.append(f"    holding trip_update_state {held}: {why}")
     kept = [d for d in plan.dates if not d.deletable]
     if kept:
         se_k = sum(d.stop_events for d in kept)

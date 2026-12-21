@@ -79,8 +79,9 @@ D+1's derive re-aggregates D (owl-corrected rows) with D's trip-update gap
 leg still assessable; nothing reads older state (derive reads only
 ``service_date == D``). End of run: WMATA housekeeping once (skipped if a
 WMATA date failed this run, or with ``--skip-housekeeping``) and SFMTA's
-7-day cleanup once (skipped if an SFMTA date failed). Those may delete the
-last processed date's state; when the next run re-aggregates that date as
+7-day cleanup once (skipped if an SFMTA date failed). For SFMTA both cleanups
+keep a not-yet-``complete`` date whose next day is not derived (issue #304).
+For WMATA they may delete the last processed date's state; when the next run re-aggregates that date as
 D-1 its trip-update leg is then not assessable, so
 ``src.data_completeness.assess_data_quality`` keeps its stamp and stored
 coverage instead of re-measuring from VP alone (issue #272). A date whose
@@ -99,10 +100,11 @@ of service day D (owl trips whose feed ``start_date`` has already
 flipped) is read from D+1's raw files, so D+1's derive writes it onto D
 and re-aggregates D. Until D+1 is derived, D lacks about 14.5k
 ``trip_update`` stop_events and about 0.04 of service delivered on a
-weekday, so a scorecard period should not end on the latest derived
-date. A ``--force`` re-derive of one date D only rewrites D-1's tail and
-D's own rows. It leaves D's tail (written by D+1's derive) in place. If
-that tail is missing (a range re-derive ended at D), re-derive D+1 too.
+weekday, so D is stamped ``partial`` until then (issue #304) and a report
+period needs the refresh to run through the day after its last date. A
+``--force`` re-derive of one date D only rewrites D-1's tail and D's own
+rows. It leaves D's tail (written by D+1's derive) in place. If that
+tail is missing (a range re-derive ended at D), re-derive D+1 too.
 WMATA does not re-anchor (its ``start_date`` stays on the service day),
 so it is unaffected. Details: ``docs/DEPLOYMENT.md`` §12.3.
 

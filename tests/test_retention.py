@@ -379,6 +379,75 @@ def test_trip_update_state_uses_existing_cleanup(db_session):
 
 
 @pytest.mark.smoke
+def test_retention_holds_state_and_vp_until_the_next_day_is_derived(db_session):
+    """SFMTA (#304): a ``partial`` date whose D+1 is not derived keeps its state and VP.
+
+    Both are needed to re-assess it once D+1 is derived. ``old`` has a derived
+    next day and ``rederived`` is already ``complete`` (D+1 has ``runs``, its
+    state long gone), so both are pruned; ``held`` is kept.
+    """
+    from pipelines.apply_retention import format_plan
+
+    _add_day(db_session, ANCHOR)
+    old, held = ANCHOR - timedelta(days=30), ANCHOR - timedelta(days=20)
+    for d, derived_at in ((old, None), (old + timedelta(days=1), datetime(2026, 1, 2))):
+        db_session.add(
+            TripUpdateState(
+                trip_id="t",
+                stop_sequence=1,
+                service_date=d,
+                stop_id="s",
+                final_snapshot_ts=datetime(2026, 1, 1),
+                derived_at=derived_at,
+            )
+        )
+    db_session.add(
+        TripUpdateState(
+            trip_id="t",
+            stop_sequence=1,
+            service_date=held,
+            stop_id="s",
+            final_snapshot_ts=datetime(2026, 1, 1),
+        )
+    )
+    db_session.commit()
+    rederived = ANCHOR - timedelta(days=25)
+    db_session.add(
+        TripUpdateState(
+            trip_id="t",
+            stop_sequence=1,
+            service_date=rederived,
+            stop_id="s",
+            final_snapshot_ts=datetime(2026, 1, 1),
+        )
+    )
+    _add_day(db_session, rederived + timedelta(days=1))  # D+1: runs, no state
+    for d, quality in ((old, "complete"), (rederived, "complete"), (held, "partial")):
+        _add_day(db_session, d, quality=quality)
+        _vp(db_session, datetime.combine(d, datetime.min.time()) + timedelta(hours=20), 1)
+        db_session.add(
+            VpArchiveLoadedFile(filename=f"{d.isoformat()}.1.{EARLY_EPOCH}.jsonl.zst", row_count=1)
+        )
+    # A date with no system row protects its VP too; give every other one a row.
+    for offset in range(1, 34):
+        d = ANCHOR - timedelta(days=offset)
+        if db_session.get(SystemMetricsDaily, d.isoformat()) is None:
+            db_session.add(SystemMetricsDaily(service_date=d.isoformat(), data_quality="complete"))
+    db_session.commit()
+
+    plan = plan_retention(db_session, "sfmta", "America/Los_Angeles", POLICY)
+
+    # ``old``, its ``complete`` next day, and ``rederived`` go.
+    assert plan.tus_rows == 3
+    assert set(plan.tus_held) == {held}
+    assert {v.utc_day for v in plan.deletable_vp_days()} == {old, rederived}
+    assert any(f"{held}" in line and "not derived" in line for line in format_plan(plan))
+    result = apply_retention(db_session, plan, "America/Los_Angeles", log=lambda line: None)
+    assert (result.trip_update_state, result.vehicle_positions) == (3, 2)
+    assert {r.service_date for r in db_session.query(TripUpdateState)} == set(plan.tus_held)
+
+
+@pytest.mark.smoke
 def test_read_progress_statuses(tmp_path):
     """Missing file = empty; garbage raises (retention must not guess)."""
     assert read_progress_statuses(tmp_path / "nope.json") == {}

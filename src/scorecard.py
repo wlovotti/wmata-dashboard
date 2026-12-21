@@ -1626,10 +1626,13 @@ def build_agency_section(
 # (`scripts/recompute_ewt_aggregates.py`) bumps it without re-assessing the
 # stamp. The report therefore states the date and gives no per-rule count.
 COMPLETENESS_GAP_RULE_SINCE = "2026-11-26"
+# The day the next-day requirement (issue #304) took effect; earlier stamps
+# were not judged on it.
+COMPLETENESS_NEXT_DAY_RULE_SINCE = "2026-12-21"
 
 
 def completeness_rule(cfg) -> dict:
-    """The agency's two-part ``data_quality`` rule as recorded in the scorecard JSON.
+    """The agency's ``data_quality`` rule as recorded in the scorecard JSON.
 
     Leg 1 (coverage): the share of the day's minutes with any vehicle-position,
     trip-update or collector-heartbeat record must reach
@@ -1638,7 +1641,9 @@ def completeness_rule(cfg) -> dict:
     ``src.data_completeness.agency_coverage_threshold``). Leg 2 (feed gaps):
     neither feed may be silent longer than ``feed_gap_max_minutes`` between
     ``service_start_hour`` and ``service_end_hour`` agency-local
-    (``AgencyConfig.completeness``, issue #270). All values are read from
+    (``AgencyConfig.completeness``, issue #270).
+    ``post_midnight_filed_next_day`` (issue #304) marks an agency whose dates
+    also wait for the next day to be derived. All values are read from
     ``config/agencies/<agency>.yaml``.
     """
     threshold = agency_coverage_threshold(cfg)
@@ -1651,6 +1656,8 @@ def completeness_rule(cfg) -> dict:
         "service_start_hour": policy.service_start_hour,
         "service_end_hour": policy.service_end_hour,
         "gap_rule_since": COMPLETENESS_GAP_RULE_SINCE,
+        "post_midnight_filed_next_day": policy.post_midnight_filed_next_day,
+        "next_day_rule_since": COMPLETENESS_NEXT_DAY_RULE_SINCE,
     }
 
 
@@ -1680,10 +1687,16 @@ def completeness_rule_text(section: dict) -> str:
         else f", i.e. {rule['coverage_target']:.2f} x the {ceiling:.3f} ceiling its polling "
         "cadence allows"
     )
+    tail_note = (
+        "; and, because its feed files trips after midnight under the next day, the next "
+        "day has also been derived"
+        if rule.get("post_midnight_filed_next_day")
+        else ""
+    )
     return (
         f"ingest coverage >= {rule['coverage_threshold']:.3f}{ceiling_note}, and neither the "
         f"trip-update nor the vehicle-position feed silent for more than "
-        f"{rule['feed_gap_max_minutes']} minutes between {_local_window(section)}"
+        f"{rule['feed_gap_max_minutes']} minutes between {_local_window(section)}{tail_note}"
     )
 
 
@@ -2314,12 +2327,15 @@ def _data_quality_rule_sentence(section: dict) -> str:
             f"Completeness threshold for this agency: ingest coverage >= "
             f"{section['completeness_threshold']:.3f}."
         )
+    tail_test = (
+        "the next-day test, " if section["completeness"].get("post_midnight_filed_next_day") else ""
+    )
     return (
         f"Completeness rule for this agency: {completeness_rule_text(section)}. Dates stamped "
         f"before {section['completeness'].get('gap_rule_since', COMPLETENESS_GAP_RULE_SINCE)} "
         "were judged on coverage alone (plus any hand corrections). A date's stored coverage "
         "can sit on either side of the threshold when its stamp was decided by the feed-gap "
-        "test, was hand-corrected, or was kept from an earlier assessment."
+        f"test, {tail_test}was hand-corrected, or was kept from an earlier assessment."
     )
 
 
@@ -2861,7 +2877,7 @@ def _exclusion_stamp_clause(sections: list[dict]) -> str:
     Scorecard JSON that predates the recorded completeness rule (no
     ``completeness`` block in some section) gets the original wording
     verbatim, so re-rendering a committed report reproduces it byte for
-    byte; newer JSON gets the two-part rule from `_completeness_method_text`.
+    byte; newer JSON gets the recorded rule from `_completeness_method_text`.
     """
     if not sections or any(s.get("completeness") is None for s in sections):
         return (
@@ -2875,7 +2891,7 @@ def _exclusion_stamp_clause(sections: list[dict]) -> str:
 
 
 def _completeness_method_text(sections: list[dict]) -> str:
-    """Method-section sentences for the two-part completeness rule, per agency.
+    """Method-section sentences for the completeness rule, per agency.
 
     Only called when every section carries its ``completeness`` block.
     Says plainly which rule decided which stamps: the feed-gap leg exists
@@ -2883,23 +2899,48 @@ def _completeness_method_text(sections: list[dict]) -> str:
     coverage alone (plus hand corrections). No per-rule count is given
     because the stored rows do not record it — see
     ``COMPLETENESS_GAP_RULE_SINCE`` for why ``computed_at`` cannot.
+
+    A third test (issue #304) is described only when some section records
+    ``post_midnight_filed_next_day``; older JSON renders as it did.
     """
     per_agency = "; ".join(f"{s['display_name']}: {completeness_rule_text(s)}" for s in sections)
     since = sections[0]["completeness"].get("gap_rule_since", COMPLETENESS_GAP_RULE_SINCE)
+    waiting = [s for s in sections if s["completeness"].get("post_midnight_filed_next_day")]
+    third = ""
+    failing = "either test"
+    measures = "whether the data was collected"
+    third_since = ""
+    if waiting:
+        names = " and ".join(s["display_name"] for s in waiting)
+        next_since = waiting[0]["completeness"].get(
+            "next_day_rule_since", COMPLETENESS_NEXT_DAY_RULE_SINCE
+        )
+        third = (
+            f", and (3) for {names}, whose feed files trips after midnight under the next "
+            "day, the following day has also been derived"
+        )
+        failing = "any of these tests"
+        measures = "whether the data was collected and processed"
+        third_since = (
+            f" Test (3) exists since {next_since}: a date stamped before then was not judged "
+            "on test (3). A date rebuilt after the following day's records and results are "
+            "both gone is stamped `partial`."
+        )
     return (
         " A date is stamped `complete` only if (1) enough of the day's data landed: the share "
         "of its minutes with at least one vehicle-position, trip-update or collector-heartbeat "
         "record reaches 80% of what the agency's polling cadence can achieve, and (2) neither "
         "the trip-update nor the vehicle-position feed went silent for longer than the gap "
-        "limit inside the agency-local service window (each feed checked separately). "
-        f"Per agency: {per_agency}. Dates failing either test are stamped `partial` and "
-        "excluded. The rule measures whether the data was collected, not how good the service "
+        f"limit inside the agency-local service window (each feed checked separately){third}. "
+        f"Per agency: {per_agency}. Dates failing {failing} are stamped `partial` and "
+        f"excluded. The rule measures {measures}, not how good the service "
         f"was: a day of poor service with complete data is included. Test (2) exists since "
         f"{since}: a date stamped before then was judged on coverage alone (plus any hand "
         "corrections recorded in the annotations), and the gap test applies to dates stamped "
         "or re-assessed since. The stored rows do not record which rule decided a stamp, so "
         "this report does not count dates per rule. When a feed's raw records for a date have "
         "since been pruned, its test is not re-run and the date keeps its existing stamp."
+        + third_since
     )
 
 

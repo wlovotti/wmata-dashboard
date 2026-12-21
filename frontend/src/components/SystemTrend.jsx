@@ -71,8 +71,8 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
   // 0..1 and rendered as percentage. EWT is in seconds. OTP is already %.
   //
   // data_quality and coverage_pct are forwarded so the Sparkline component can
-  // render a distinct grey dot with a "Partial collection — X% coverage" hover
-  // badge for partial-ingest days, replacing the silent gap the old guard
+  // render a distinct grey dot with a "Partial data — X% coverage" hover
+  // badge for partial days, replacing the silent gap the old guard
   // produced.
   const otpSeries = (data.otp?.trend_data || []).map((row) => ({
     date: row.date,

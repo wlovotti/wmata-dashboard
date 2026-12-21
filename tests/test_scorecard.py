@@ -1197,6 +1197,17 @@ def test_completeness_rule_reads_configured_values():
     text = sc.completeness_rule_text({"completeness": sfmta, "timezone": "America/Los_Angeles"})
     assert "ingest coverage >= 0.533, i.e. 0.80 x the 0.667 ceiling" in text
     assert "silent for more than 90 minutes between 05:00-24:00 Pacific" in text
+    # The next-day requirement (#304) is stated for SFMTA only, and only when recorded.
+    assert sfmta["post_midnight_filed_next_day"] is True
+    assert wmata["post_midnight_filed_next_day"] is False
+    section = {"completeness": sfmta, "timezone": "America/Los_Angeles"}
+    assert "the next day has also been derived" in text
+    assert "next-day test" in sc._data_quality_rule_sentence(section)
+    older = {k: v for k, v in sfmta.items() if k != "post_midnight_filed_next_day"}
+    for rule in (older, wmata):
+        plain = {"completeness": rule, "timezone": "America/Los_Angeles"}
+        assert "next day" not in sc.completeness_rule_text(plain)
+        assert "next-day" not in sc._data_quality_rule_sentence(plain)
     # Older JSON without the recorded rule keeps the coverage-only wording.
     assert sc.completeness_rule_text({"completeness_threshold": 0.8}) == "ingest coverage >= 0.800"
 
@@ -1263,6 +1274,40 @@ def test_committed_october_report_rerenders_byte_identical():
     stem = "scorecard_wmata_2026-10-01_2026-10-31"
     card = json.loads((reports / f"{stem}.json").read_text())
     assert sc.render_markdown(card) == (reports / f"{stem}.md").read_text()
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("month", ["2026-10-01_2026-10-31", "2026-11-01_2026-11-30"])
+def test_committed_reports_rerender_byte_identical(month):
+    """Both committed reports predate the next-day rule and must render unchanged."""
+    from pathlib import Path
+
+    reports = Path(__file__).resolve().parent.parent / "reports"
+    stem = f"scorecard_wmata_{month}"
+    card = json.loads((reports / f"{stem}.json").read_text())
+    assert sc.render_markdown(card) == (reports / f"{stem}.md").read_text()
+
+
+def test_method_text_states_the_next_day_rule_when_recorded():
+    """The Method section names the third test only for reports that carry it (#304)."""
+    from src.agency_config import load_agency_config
+
+    def _section(name: str) -> dict:
+        """A minimal section for one agency, built from its real config."""
+        cfg = load_agency_config(name)
+        return {
+            "display_name": cfg.display_name,
+            "timezone": cfg.timezone,
+            "completeness": sc.completeness_rule(cfg),
+        }
+
+    both = sc._completeness_method_text([_section("wmata"), _section("sfmta")])
+    assert "(3) for SFMTA (Muni)" in both
+    assert "Dates failing any of these tests" in both
+    assert "exists since 2026-12-21: a date stamped before then was not judged on test (3)" in both
+    assert "either test" not in both
+    wmata_only = sc._completeness_method_text([_section("wmata")])
+    assert "Dates failing either test" in wmata_only and "(3)" not in wmata_only
 
 
 @pytest.mark.smoke

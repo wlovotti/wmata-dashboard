@@ -11,12 +11,14 @@ unchanged. This pipeline re-evaluates only the stamp for a date range and
 rewrites those two columns in place. It never touches a metric column.
 
 The stamp is re-decided by ``src.data_completeness.assess_data_quality``
-— coverage leg plus the per-feed gap leg (issue #270) — so what this tool
-can change is bounded by which inputs are still in the database:
+— coverage leg, per-feed gap leg (issue #270) and, for SFMTA, the
+post-midnight tail leg (issue #304: the next day must be derived) — so what
+this tool can change is bounded by which inputs are still in the database:
 
 - It can **promote** ``partial`` → ``complete`` only when every leg is
   assessable (the date's ``trip_update_state`` rows AND its raw
-  ``vehicle_positions`` UTC days are present) and all pass.
+  ``vehicle_positions`` UTC days are present, plus the next date's state
+  for SFMTA) and all pass.
 - It can **demote** ``complete`` → ``partial`` when an assessable leg
   fails — a real outage an earlier, weaker check missed (e.g. a feed gap
   longer than the agency's ``completeness.feed_gap_max_minutes``).
@@ -227,7 +229,7 @@ def _format_row(row: RestampRow) -> str:
     if row.changed:
         flag = "  FLIP" + ("" if row.coverage_measured else " (stamp only; coverage kept)")
     elif row.kept:
-        flag = "  kept (an input is no longer retained; no write)"
+        flag = "  kept (an input is not available; no write)"
     else:
         flag = "  unchanged (no write)"
     line = f"{row.service_date}  old={old:<17} new={row.new_quality}{new_cov}  {tables}{flag}"

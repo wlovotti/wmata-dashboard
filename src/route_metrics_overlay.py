@@ -290,11 +290,18 @@ def upsert_route_metrics_for_date(
         tz_name=tz_name,
         prior=prior,
         gap_policy=gap_policy,
+        require_next_day_runs=True,
     )
     data_quality, pct = decision.data_quality, decision.coverage_pct
     is_complete = data_quality == "complete"
 
-    if decision.kept:
+    if decision.kept and decision.coverage_measured:
+        print(
+            f"  ⚠ Route metrics overlay for {service_date_iso}: the next day's state is not "
+            f"available ({'; '.join(decision.not_assessed)}); keeping prior "
+            f"'{data_quality}' stamp"
+        )
+    elif decision.kept:
         # See the matching note in src/system_metrics.py: the stamp is
         # preserved, the metrics are still re-derived from current rows.
         print(

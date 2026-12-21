@@ -52,6 +52,9 @@ delete):
 ``trip_update_state`` uses the existing
 ``pipelines/cleanup_trip_update_state.run_cleanup`` (today-anchored; a
 date whose state goes before it is derived re-folds from S3 on replay).
+For an agency whose feed files post-midnight trips under the next day
+(issue #304) a date not stamped ``complete`` whose next day is not derived
+keeps both its state and its VP days, which are needed to re-assess it.
 
 Rolling-window tables (``route_diagnostic_*``, ``cross_route_segment_rollup``,
 ``corridor_slip_rollup``) need nothing: the housekeeping refresh rebuilds
@@ -70,7 +73,8 @@ from pathlib import Path
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from src.agency_config import RetentionPolicy
+from src.agency_config import RetentionPolicy, load_agency_config
+from src.data_completeness import state_dates_awaiting_next_day
 from src.models import (
     RouteHeadwayMetrics,
     RouteMetricsDailyOverlay,
@@ -473,6 +477,7 @@ class RetentionPlan:
     vp_days: list[VpDayPlan] = field(default_factory=list)
     tus_rows: int = 0
     tus_cutoff: date | None = None
+    tus_held: dict[date, str] = field(default_factory=dict)
     bytes_per_row: dict[str, float | None] = field(default_factory=dict)
 
     def deletable_dates(self) -> list[DatePlan]:
@@ -569,7 +574,7 @@ def plan_retention(
         manifested = _manifested_rows(session, utc_day)
         reason = None
         if utc_day in protected:
-            reason = f"needed by not-yet-derived {protected[utc_day]}"
+            reason = f"needed by not-yet-derived or provisional {protected[utc_day]}"
         elif rows > manifested:
             reason = unmanifested_vp_refusal(
                 utc_day, rows - manifested, archive_start, include_unmanifested_vp
@@ -581,8 +586,20 @@ def plan_retention(
     # Same rule as cleanup_trip_update_state.run_cleanup (today-anchored);
     # apply passes this cutoff as its before_date so plan and apply agree.
     plan.tus_cutoff = (today or local_today(tz_name)) - timedelta(days=policy.raw_days)
-    plan.tus_rows = _count(session, TripUpdateState, TripUpdateState.service_date < plan.tus_cutoff)
+    if _holds_for_next_day(agency):
+        plan.tus_held = state_dates_awaiting_next_day(session, plan.tus_cutoff)
+    plan.tus_rows = _count(
+        session,
+        TripUpdateState,
+        TripUpdateState.service_date < plan.tus_cutoff,
+        TripUpdateState.service_date.notin_(list(plan.tus_held)),
+    )
     return plan
+
+
+def _holds_for_next_day(agency: str) -> bool:
+    """True when the agency's dates wait for the next day to be derived (#304)."""
+    return load_agency_config(agency).completeness.post_midnight_filed_next_day
 
 
 def stop_level_refusal(
@@ -693,6 +710,9 @@ def _vp_days_needed_by_unfinished(
     Not yet derived = no ``system_metrics_daily`` row at all, or an
     unfinished progress status. Only dates whose VP window can reach
     below the VP cutoff are examined (later dates are kept anyway).
+
+    Provisional dates of an agency whose next day completes them (#304)
+    are included too: re-assessing one needs its VP.
     """
     yesterday = (today or local_today(tz_name)) - timedelta(days=1)
     first_vp = session.execute(select(func.min(VehiclePosition.collected_at))).scalar()
@@ -718,6 +738,10 @@ def _vp_days_needed_by_unfinished(
             for u in vp_utc_dates(d, tz_name):
                 needed.setdefault(u, d)
         d += timedelta(days=1)
+    if _holds_for_next_day(plan.agency):
+        for held in state_dates_awaiting_next_day(session, date.max):
+            for u in vp_utc_dates(held, tz_name):
+                needed.setdefault(u, held)
     return needed
 
 
@@ -809,7 +833,7 @@ def apply_retention(
         if vp_cutoff is None or vp.utc_day >= vp_cutoff:
             reason = "inside the window"
         elif vp.utc_day in protected:
-            reason = f"needed by not-yet-derived {protected[vp.utc_day]}"
+            reason = f"needed by not-yet-derived or provisional {protected[vp.utc_day]}"
         else:
             extra = _vp_day_rows(session, vp.utc_day) - _manifested_rows(session, vp.utc_day)
             if extra > 0:
@@ -841,6 +865,7 @@ def apply_retention(
             tz_name=tz_name,
             batch_size=batch_size,
             before_date=plan.tus_cutoff,
+            hold_for_next_day=_holds_for_next_day(plan.agency),
         )["deleted"]
     return result
 

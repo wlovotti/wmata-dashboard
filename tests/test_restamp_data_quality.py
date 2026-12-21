@@ -57,6 +57,22 @@ def _seed_trip_update_minutes(db, service_date: date, minute_count: int, tz_name
     db.flush()
 
 
+def _seed_next_day_derived(db, service_date: date) -> None:
+    """One derived state row for the next day: the SFMTA post-midnight leg (#304) passes."""
+    db.execute(
+        text(
+            "INSERT INTO trip_update_state "
+            "(trip_id, stop_sequence, service_date, stop_id, final_snapshot_ts, derived_at) "
+            "VALUES ('restamp-next', 1, :sd, 's', :ts, :ts)"
+        ),
+        {
+            "sd": service_date + timedelta(days=1),
+            "ts": local_day_bounds_utc(service_date + timedelta(days=2), SFMTA.timezone)[0],
+        },
+    )
+    db.flush()
+
+
 def _seed_vehicle_positions(
     db, service_date: date, tz_name: str, skip: tuple[int, int] | None = None
 ) -> None:
@@ -102,6 +118,7 @@ def test_plan_reports_flip_and_absent_without_writing(pg_session):
     _seed_partial_day(pg_session, TEST_DATE)
     _seed_trip_update_minutes(pg_session, TEST_DATE, 1440, SFMTA.timezone)
     _seed_vehicle_positions(pg_session, TEST_DATE, SFMTA.timezone)
+    _seed_next_day_derived(pg_session, TEST_DATE)
 
     rows = plan_restamp(pg_session, SFMTA, TEST_DATE, TEST_DATE + timedelta(days=1))
 
@@ -124,6 +141,7 @@ def test_apply_rewrites_both_tables_and_skips_absent(pg_session):
     _seed_partial_day(pg_session, TEST_DATE)
     _seed_trip_update_minutes(pg_session, TEST_DATE, 1440, SFMTA.timezone)
     _seed_vehicle_positions(pg_session, TEST_DATE, SFMTA.timezone)
+    _seed_next_day_derived(pg_session, TEST_DATE)
     rows = plan_restamp(pg_session, SFMTA, TEST_DATE, TEST_DATE + timedelta(days=1))
 
     written = apply_restamp(pg_session, rows)
@@ -195,6 +213,7 @@ def test_plan_and_apply_handle_overlay_only_dates(pg_session):
     pg_session.flush()
     _seed_trip_update_minutes(pg_session, TEST_DATE, 1440, SFMTA.timezone)
     _seed_vehicle_positions(pg_session, TEST_DATE, SFMTA.timezone)
+    _seed_next_day_derived(pg_session, TEST_DATE)
 
     (row,) = plan_restamp(pg_session, SFMTA, TEST_DATE, TEST_DATE)
 
@@ -224,6 +243,7 @@ def test_apply_never_rewrites_coverage_of_an_unchanged_stamp(pg_session):
     _seed_partial_day(pg_session, TEST_DATE, overlay_routes=2)
     _seed_trip_update_minutes(pg_session, TEST_DATE, 200, SFMTA.timezone)
     _seed_vehicle_positions(pg_session, TEST_DATE, SFMTA.timezone)
+    _seed_next_day_derived(pg_session, TEST_DATE)
 
     (row,) = plan_restamp(pg_session, SFMTA, TEST_DATE, TEST_DATE)
     assert row.new_quality == "partial" and not row.changed
@@ -238,7 +258,7 @@ def test_apply_never_rewrites_coverage_of_an_unchanged_stamp(pg_session):
 
 def test_pruned_boundary_date_is_kept_not_zeroed(pg_session):
     """SFMTA 9/29 shape: the date's own state and VP are gone, only a few of
-    the next date's rows sit in its evening window. The plan keeps the
+    the next date's (derived) rows sit in its evening window. The plan keeps the
     stored stamp and apply writes nothing — the stored coverage is never
     replaced by the ~0 measured now (issue #272)."""
     iso = TEST_DATE.isoformat()
@@ -249,8 +269,8 @@ def test_pruned_boundary_date_is_kept_not_zeroed(pg_session):
         pg_session.execute(
             text(
                 "INSERT INTO trip_update_state "
-                "(trip_id, stop_sequence, service_date, stop_id, final_snapshot_ts) "
-                "VALUES (:t, 1, :sd, 's', :ts)"
+                "(trip_id, stop_sequence, service_date, stop_id, final_snapshot_ts, derived_at) "
+                "VALUES (:t, 1, :sd, 's', :ts, :ts)"
             ),
             {
                 "t": f"next-{i}",
@@ -285,3 +305,19 @@ def test_gap_demotion_with_pruned_tu_writes_stamp_but_keeps_coverage(pg_session)
     assert any(r.startswith("vehicle_position gap") for r in row.decision.reasons)
     assert apply_restamp(pg_session, [row]) == 1
     assert _stamps(pg_session, iso)[0] == ("partial", 0.66)
+
+
+@pytest.mark.parametrize("stamp", ["complete", "partial"])
+def test_restamp_keeps_stamp_when_next_day_state_is_absent(pg_session, stamp):
+    """Without D+1 state a restamp neither demotes nor promotes an SFMTA date (#304)."""
+    iso = TEST_DATE.isoformat()
+    pg_session.add(SystemMetricsDaily(service_date=iso, data_quality=stamp, coverage_pct=0.9))
+    pg_session.flush()
+    _seed_trip_update_minutes(pg_session, TEST_DATE, 1440, SFMTA.timezone)
+    _seed_vehicle_positions(pg_session, TEST_DATE, SFMTA.timezone)
+
+    (row,) = plan_restamp(pg_session, SFMTA, TEST_DATE, TEST_DATE)
+
+    assert (row.new_quality, row.kept, row.changed) == (stamp, True, False)
+    assert apply_restamp(pg_session, [row]) == 0
+    assert pg_session.get(SystemMetricsDaily, iso).coverage_pct == 0.9

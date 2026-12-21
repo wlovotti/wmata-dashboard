@@ -101,7 +101,7 @@ def parse_retention(raw: dict | None, source: str = "<config>") -> RetentionPoli
 
 @dataclass(frozen=True)
 class CompletenessPolicy:
-    """Per-feed gap rule for one agency's ``data_quality`` stamp (issue #270).
+    """Per-agency rules for the ``data_quality`` stamp (issues #270, #304).
 
     Read from the optional ``completeness:`` block of the agency YAML; the
     coverage threshold itself stays derived from the collector cadence
@@ -125,30 +125,45 @@ class CompletenessPolicy:
             on the service date (0–23).
         service_end_hour: Agency-local wall-clock hour it closes; 24 means
             the following local midnight. Must exceed ``service_start_hour``.
+        post_midnight_filed_next_day: True when the agency's real-time feed
+            reports a trip scheduled at or after 24:00 of service date D
+            with ``start_date`` D+1, so D's tail is only written when D+1 is
+            derived. D is then ``partial`` until D+1 has been derived
+            (issue #304).
     """
 
     feed_gap_max_minutes: int = 90
     service_start_hour: int = 5
     service_end_hour: int = 24
+    post_midnight_filed_next_day: bool = False
 
 
 def parse_completeness(raw: dict | None, source: str = "<config>") -> CompletenessPolicy:
     """Build a CompletenessPolicy from a YAML ``completeness:`` block (None = defaults).
 
-    Raises ValueError for unknown keys, non-integer values, or a window
+    Raises ValueError for unknown keys, wrongly typed values, or a window
     that is empty or outside a single local day, so a typo can never
-    silently disable the gap rule.
+    silently disable a rule.
     """
     if raw is None:
         return CompletenessPolicy()
     if not isinstance(raw, dict):
         raise ValueError(f"completeness in {source} must be a mapping, got {type(raw).__name__}")
-    allowed = {"feed_gap_max_minutes", "service_start_hour", "service_end_hour"}
-    unknown = set(raw) - allowed
+    integers = {"feed_gap_max_minutes", "service_start_hour", "service_end_hour"}
+    flags = {"post_midnight_filed_next_day"}
+    unknown = set(raw) - integers - flags
     if unknown:
         raise ValueError(f"Unknown completeness key(s) {sorted(unknown)} in {source}")
     values = {}
-    for key in allowed:
+    for key in flags:
+        value = raw.get(key, getattr(CompletenessPolicy, key))
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"completeness.{key} in {source} must be a boolean, got {value!r} "
+                f"({type(value).__name__})"
+            )
+        values[key] = value
+    for key in integers:
         value = raw.get(key, getattr(CompletenessPolicy, key))
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(
