@@ -118,8 +118,13 @@ replay stops the date before it is derived.)
    prior one). It is not a coverage input, so its absence never stops
    coverage being re-measured. ``run_daily_batch`` derives D+1 before it
    re-aggregates D, which promotes D. So the newest SFMTA day is always
-   ``partial`` until the next day is derived. If D's own inputs are pruned
-   before D+1 is derived, D keeps ``partial``; re-derive D and D+1.
+   ``partial`` until the next day is derived. So that D can still be
+   re-assessed then, every deletion of ``trip_update_state`` holds D's rows
+   (and ``apply_retention`` D's VP days) until D+1 is derived
+   (:func:`state_dates_awaiting_next_day`).
+   The rollups also demote a stored ``complete`` when D+1 has neither
+   state nor ``runs``: a re-derived pruned date would otherwise stay
+   ``complete`` without its tail.
 
 ``trip_update_snapshots`` has been retired (Phase F, PR #155) and plays
 no part here.
@@ -131,10 +136,11 @@ from datetime import datetime, time, timedelta
 from math import lcm
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from src.agency_config import AgencyConfig, CompletenessPolicy
+from src.models import TripUpdateState
 from src.timezones import UTC, local_day_bounds_utc
 
 MIN_COVERAGE_FOR_MATERIALIZATION = 0.80
@@ -695,6 +701,41 @@ def post_midnight_leg(db: Session, service_date: date_type) -> PostMidnightLeg:
     return PostMidnightLeg(next_date, assessable=has_trip_update_signal(db, next_date))
 
 
+def state_dates_awaiting_next_day(db: Session, cutoff: date_type) -> dict[date_type, str]:
+    """Return the state dates before ``cutoff`` that must not be deleted yet (#304).
+
+    For an agency with ``post_midnight_filed_next_day``, D's
+    ``trip_update_state`` is needed to re-assess D once D+1 is derived, so
+    it is held while no D+1 row has ``derived_at``. Every deletion path
+    calls this once, before deleting anything, so removing D+1 in the same
+    pass cannot change the answer for D.
+
+    Args:
+        db: SQLAlchemy session.
+        cutoff: Only dates before this one are examined.
+
+    Returns:
+        ``{service_date: why it is held}``, oldest first.
+    """
+    dates = db.execute(
+        select(TripUpdateState.service_date)
+        .where(TripUpdateState.service_date < cutoff)
+        .distinct()
+        .order_by(TripUpdateState.service_date)
+    ).scalars()
+    legs = {d: post_midnight_leg(db, d) for d in dates.all()}
+    return {d: leg.problem for d, leg in legs.items() if not leg.derived}
+
+
+def _has_runs(db: Session, service_date: date_type) -> bool:
+    """True when ``runs`` holds at least one row for ``service_date``."""
+    row = db.execute(
+        text("SELECT 1 FROM runs WHERE service_date = :sd LIMIT 1"),
+        {"sd": service_date.isoformat()},
+    ).first()
+    return row is not None
+
+
 @dataclass(frozen=True)
 class QualityDecision:
     """The ``data_quality`` stamp for one date and everything that decided it.
@@ -788,6 +829,7 @@ def assess_data_quality(
     tz_name: str = "America/New_York",
     prior: tuple[str, float | None] | None = None,
     gap_policy: CompletenessPolicy | None = None,
+    require_next_day_runs: bool = False,
 ) -> QualityDecision:
     """Decide the ``data_quality`` stamp for a date, honoring an earned prior.
 
@@ -830,6 +872,12 @@ def assess_data_quality(
             re-stamped, or None when the date has never been materialized.
         gap_policy: Per-agency gap rule (``AgencyConfig.completeness``);
             None means the defaults (90 min, 05:00–24:00 local).
+        require_next_day_runs: Set by the rollups, which rebuild a date's
+            metrics from its current ``stop_events``. With the post-midnight
+            leg on and no D+1 state, a prior ``complete`` then survives only
+            if ``runs`` has rows for D+1; otherwise the date is ``partial``.
+            The restamp tool leaves it False: it recomputes no metric, so it
+            must not demote pruned history.
 
     Returns:
         A :class:`QualityDecision`.
@@ -860,6 +908,18 @@ def assess_data_quality(
             )
     if tail is not None and tail.assessable and not tail.derived:
         reasons.append(tail.problem)
+    if (
+        require_next_day_runs
+        and tail is not None
+        and not tail.assessable
+        and prior is not None
+        and prior[0] == "complete"
+        and not _has_runs(db, tail.next_date)
+    ):
+        reasons.append(
+            f"post-midnight tail cannot be vouched for: no trip_update_state and no runs "
+            f"for {tail.next_date}, whose derive writes it"
+        )
     if prior is None:
         # First stamp: nothing earned to keep, so missing evidence fails.
         reasons.extend(

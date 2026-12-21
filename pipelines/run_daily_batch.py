@@ -684,6 +684,12 @@ def run_batch(
       not reached yet), and its owl-corrected stop_events stay in place for
       when it is derived as a target itself.
 
+    Half-derived day shift (issue #304): when any derive step of a target
+    fails, the non-target dates it shifted rows onto are not aggregated, or
+    a partly written tail could be stamped ``complete``. Limit: a shifted
+    date that is also a target of this batch is still aggregated, with
+    whatever part of the tail was written, until the failed date is retried.
+
     Returns the number of (pipeline, date) combinations that failed —
     callers turn a non-zero into a non-zero process exit so launchd can
     surface it.
@@ -808,6 +814,8 @@ def run_batch(
     skipped_dates: set[date_type] = set(excluded)
     epoch_held_dates: set[date_type] = set()
     epoch_shifted_dates: set[date_type] = set()
+    # Day-shifted date -> the source date whose derive failed (issue #304).
+    half_shifted: dict[date_type, date_type] = {}
     for service_date in target_dates:
         log_handle.write(f"\n=== derive: service_date={service_date.isoformat()} ===\n")
         log_handle.flush()
@@ -848,6 +856,8 @@ def run_batch(
             if guard_skipped is not None:
                 guard_skipped.add(service_date)
             continue
+        shifted: set[date_type] = set()
+        derive_failed = False
         for pipeline in derive_pipelines:
             extra_args = _args_for(pipeline, service_date)
             if dry_run:
@@ -869,7 +879,9 @@ def run_batch(
             )
             results[service_date][pipeline["name"]] = rc
             all_service_dates.update(extra_dates)
+            shifted |= extra_dates - {service_date}
             if rc != 0:
+                derive_failed = True
                 failure_count += 1
                 log_handle.write(
                     f"FAIL {pipeline['name']} for {service_date.isoformat()}: "
@@ -880,6 +892,8 @@ def run_batch(
                     f"OK   {pipeline['name']} for {service_date.isoformat()}: {elapsed:.1f}s\n"
                 )
             log_handle.flush()
+        if derive_failed:
+            half_shifted.update(dict.fromkeys(shifted, service_date))
 
     # Phase 2: aggregate_runs + downstream across the full union, ascending.
     # A guard-skipped date stays skipped even if a later date's derive wrote a
@@ -908,6 +922,14 @@ def run_batch(
             return True
 
     for service_date in sorted(all_service_dates - skipped_dates):
+        if service_date in half_shifted and service_date not in target_set:
+            log_handle.write(
+                f"\nSKIP aggregate for {service_date.isoformat()} — a derive step of "
+                f"{half_shifted[service_date].isoformat()}, which writes its day-shifted rows, "
+                "failed; the retry of that date aggregates it\n"
+            )
+            log_handle.flush()
+            continue
         if _shifted_date_unaggregatable(service_date):
             log_handle.write(
                 f"\nSKIP aggregate for {service_date.isoformat()} — not a target of this "

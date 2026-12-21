@@ -290,6 +290,7 @@ def upsert_route_metrics_for_date(
         tz_name=tz_name,
         prior=prior,
         gap_policy=gap_policy,
+        require_next_day_runs=True,
     )
     data_quality, pct = decision.data_quality, decision.coverage_pct
     is_complete = data_quality == "complete"

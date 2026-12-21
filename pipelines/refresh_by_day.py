@@ -79,8 +79,9 @@ D+1's derive re-aggregates D (owl-corrected rows) with D's trip-update gap
 leg still assessable; nothing reads older state (derive reads only
 ``service_date == D``). End of run: WMATA housekeeping once (skipped if a
 WMATA date failed this run, or with ``--skip-housekeeping``) and SFMTA's
-7-day cleanup once (skipped if an SFMTA date failed). Those may delete the
-last processed date's state; when the next run re-aggregates that date as
+7-day cleanup once (skipped if an SFMTA date failed). For SFMTA both cleanups
+keep a date whose next day is not derived yet (issue #304). For WMATA they
+may delete the last processed date's state; when the next run re-aggregates that date as
 D-1 its trip-update leg is then not assessable, so
 ``src.data_completeness.assess_data_quality`` keeps its stamp and stored
 coverage instead of re-measuring from VP alone (issue #272). A date whose

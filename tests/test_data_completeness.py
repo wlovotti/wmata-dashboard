@@ -661,76 +661,90 @@ def test_assessable_vp_gap_demotes_even_when_tu_pruned_but_keeps_coverage(pg_ses
 BOUNDARY = date(2020, 3, 10)  # older than any cleanup cutoff, predates real data
 
 
-def test_two_run_backfill_leaves_boundary_stamp_and_coverage_unchanged(pg_session):
-    """Run 1 derives BOUNDARY and stamps it complete; its end-of-run cleanup
-    (the real ``run_cleanup``, 7-day window) deletes BOUNDARY's state. Run 2
-    starts at BOUNDARY+1: the replay leaves a few BOUNDARY+1 rows polled in
-    BOUNDARY's evening window, and the derive re-aggregates BOUNDARY as D-1.
-    Its stamp and stored coverage must not change (SFMTA 9/29, issue #272).
+def _boundary_kwargs() -> dict:
+    """SFMTA arguments for the BOUNDARY rollup calls."""
+    return {
+        "tz_name": PACIFIC_TZ,
+        "completeness_threshold": agency_coverage_threshold(SFMTA),
+        "agency": "sfmta",
+        "gap_policy": SFMTA.completeness,
+    }
+
+
+def _boundary_vp(db) -> None:
+    """VP every 3 minutes over BOUNDARY and the next day, so both UTC days are present."""
+    for d in (BOUNDARY, BOUNDARY + timedelta(days=1)):
+        _insert_vehicle_position_minutes(
+            db, d, minute_count=480, step_minutes=3, tz_name=PACIFIC_TZ
+        )
+
+
+def _next_replay(db) -> None:
+    """BOUNDARY+1's state: a few rows polled in BOUNDARY's evening, then its own day."""
+    for kwargs in (
+        {"service_date": BOUNDARY, "minute_count": 10, "offset_minutes": 1430},
+        {"service_date": BOUNDARY + timedelta(days=1), "minute_count": 720, "step_minutes": 2},
+    ):
+        _insert_trip_update_state_minutes(
+            db, tz_name=PACIFIC_TZ, state_service_date=BOUNDARY + timedelta(days=1), **kwargs
+        )
+
+
+def test_two_run_backfill_promotes_the_boundary_date(pg_session):
+    """Run 1 ends at BOUNDARY, so it is ``partial`` (#304); its end-of-run
+    cleanup (the real ``run_cleanup``, 7-day window) must keep BOUNDARY's
+    state. Run 2 derives BOUNDARY+1 and re-aggregates BOUNDARY -> ``complete``.
     """
     from pipelines.cleanup_trip_update_state import run_cleanup
     from src.models import SystemMetricsDaily
     from src.system_metrics import upsert_system_metrics_for_date
 
-    thr = agency_coverage_threshold(SFMTA)
-    kwargs = {
-        "tz_name": PACIFIC_TZ,
-        "completeness_threshold": thr,
-        "agency": "sfmta",
-        "gap_policy": SFMTA.completeness,
-    }
-
-    # Run 1: VP (every 3 min, two days so both UTC days are present) + state.
-    for d in (BOUNDARY, BOUNDARY + timedelta(days=1)):
-        _insert_vehicle_position_minutes(
-            pg_session, d, minute_count=480, step_minutes=3, tz_name=PACIFIC_TZ
-        )
+    # Run 1.
+    _boundary_vp(pg_session)
     _insert_trip_update_state_minutes(
         pg_session, BOUNDARY, minute_count=720, step_minutes=2, tz_name=PACIFIC_TZ
     )
-    # BOUNDARY+1 has been derived too, as the post-midnight leg needs (#304).
-    _insert_trip_update_state_minutes(
-        pg_session,
-        BOUNDARY + timedelta(days=1),
-        minute_count=1,
-        offset_minutes=720,
-        tz_name=PACIFIC_TZ,
-    )
+    _mark_derived(pg_session, BOUNDARY)
+    first = upsert_system_metrics_for_date(pg_session, BOUNDARY, **_boundary_kwargs())
+    assert first["data_quality"] == "partial"
+    run_cleanup(pg_session, retention_days=7, tz_name=PACIFIC_TZ, hold_for_next_day=True)
+    assert has_trip_update_signal(pg_session, BOUNDARY) is True
+
+    # Run 2: replay, derive, then the D-1 re-aggregation.
+    _next_replay(pg_session)
     _mark_derived(pg_session, BOUNDARY + timedelta(days=1))
-    first = upsert_system_metrics_for_date(pg_session, BOUNDARY, **kwargs)
-    assert first["data_quality"] == "complete"
-    row = pg_session.get(SystemMetricsDaily, BOUNDARY.isoformat())
-    stored = (row.data_quality, row.coverage_pct)
-    assert stored[1] == pytest.approx(2 / 3)
-
-    # End of run 1: the 7-day cleanup removes BOUNDARY's state.
-    run_cleanup(pg_session, retention_days=7, tz_name=PACIFIC_TZ)
-    assert has_trip_update_signal(pg_session, BOUNDARY) is False
-
-    # Run 2: BOUNDARY+1's replay, with a few rows inside BOUNDARY's evening.
-    _insert_trip_update_state_minutes(
-        pg_session,
-        BOUNDARY,
-        minute_count=10,
-        offset_minutes=1430,
-        tz_name=PACIFIC_TZ,
-        state_service_date=BOUNDARY + timedelta(days=1),
-    )
-    _insert_trip_update_state_minutes(
-        pg_session,
-        BOUNDARY + timedelta(days=1),
-        minute_count=720,
-        step_minutes=2,
-        tz_name=PACIFIC_TZ,
-    )
-    # Without the fix this is exactly the demotion: thin, "signal present".
-    assert coverage_pct_for_date(pg_session, BOUNDARY, PACIFIC_TZ) < thr
-
-    _mark_derived(pg_session, BOUNDARY + timedelta(days=1))
-    upsert_system_metrics_for_date(pg_session, BOUNDARY, **kwargs)  # D-1 re-aggregation
+    upsert_system_metrics_for_date(pg_session, BOUNDARY, **_boundary_kwargs())
 
     row = pg_session.get(SystemMetricsDaily, BOUNDARY.isoformat())
-    assert (row.data_quality, row.coverage_pct) == stored
+    # Coverage is re-measured: run 2's evening rows add a few minutes.
+    measured = coverage_pct_for_date(pg_session, BOUNDARY, PACIFIC_TZ)
+    assert (row.data_quality, row.coverage_pct) == ("complete", pytest.approx(measured))
+
+
+def test_earned_complete_is_kept_when_the_dates_state_is_gone(pg_session):
+    """Issue #272 (SFMTA 9/29): a stored ``complete`` and its coverage survive a
+    re-aggregation after BOUNDARY's state is gone, although a few BOUNDARY+1
+    rows sit in its evening window and coverage now measures thin."""
+    from src.models import SystemMetricsDaily
+    from src.system_metrics import upsert_system_metrics_for_date
+
+    pg_session.add(
+        SystemMetricsDaily(
+            service_date=BOUNDARY.isoformat(), data_quality="complete", coverage_pct=2 / 3
+        )
+    )
+    _boundary_vp(pg_session)
+    _next_replay(pg_session)
+    _mark_derived(pg_session, BOUNDARY + timedelta(days=1))
+    # Without the #272 rule this is a demotion: thin, "signal present".
+    assert coverage_pct_for_date(pg_session, BOUNDARY, PACIFIC_TZ) < agency_coverage_threshold(
+        SFMTA
+    )
+
+    upsert_system_metrics_for_date(pg_session, BOUNDARY, **_boundary_kwargs())
+
+    row = pg_session.get(SystemMetricsDaily, BOUNDARY.isoformat())
+    assert (row.data_quality, row.coverage_pct) == ("complete", pytest.approx(2 / 3))
 
 
 # ---------------------------------------------------------------------------
@@ -1071,3 +1085,68 @@ def test_provisional_date_promotes_in_both_rollups(pg_session, monkeypatch):
     assert _stamps() == ("partial", "partial")
     _next_day_state(pg_session, derived=True)
     assert _stamps() == ("complete", "complete")
+
+
+@pytest.mark.parametrize("next_day_has_runs", [True, False])
+def test_rollups_keep_complete_without_next_day_state_only_with_its_runs(
+    pg_session, monkeypatch, next_day_has_runs
+):
+    """A re-derived pruned date whose next day has no state and no runs lacks its tail."""
+    from src.models import RouteMetricsDailyOverlay, Run, SystemMetricsDaily
+    from src.route_metrics_overlay import upsert_route_metrics_for_date
+    from src.system_metrics import upsert_system_metrics_for_date
+
+    iso = TEST_DATE.isoformat()
+    monkeypatch.setattr(
+        "src.system_metrics.compute_system_metrics_for_date",
+        lambda *args, **kwargs: dict.fromkeys(
+            (
+                "otp_percentage",
+                "service_delivered_ratio",
+                "ewt_seconds",
+                "swt_seconds",
+                "bunching_rate",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "src.route_metrics_overlay.compute_route_metrics_overlay_for_date",
+        lambda *args, **kwargs: [{"route_id": "R304", "service_date": iso, "day_type": "weekday"}],
+    )
+    _healthy_day(pg_session)
+    pg_session.add(SystemMetricsDaily(service_date=iso, data_quality="complete", coverage_pct=1.0))
+    pg_session.add(
+        RouteMetricsDailyOverlay(
+            route_id="R304",
+            service_date=iso,
+            day_type="weekday",
+            data_quality="complete",
+            coverage_pct=1.0,
+        )
+    )
+    if next_day_has_runs:
+        pg_session.add(
+            Run(
+                service_date=NEXT_DATE.isoformat(),
+                trip_id="t304",
+                route_id="R304",
+                direction_id=0,
+                source="trip_update",
+            )
+        )
+    pg_session.flush()
+
+    # The assessment itself (what the restamp tool uses) keeps the stamp.
+    assert _assess(pg_session, ("complete", 1.0)).data_quality == "complete"
+    for upsert in (upsert_system_metrics_for_date, upsert_route_metrics_for_date):
+        upsert(pg_session, TEST_DATE, gap_policy=NEXT_DAY_POLICY)
+    pg_session.flush()
+
+    expected = "complete" if next_day_has_runs else "partial"
+    assert pg_session.get(SystemMetricsDaily, iso).data_quality == expected
+    overlay = (
+        pg_session.query(RouteMetricsDailyOverlay)
+        .filter(RouteMetricsDailyOverlay.service_date == iso)
+        .one()
+    )
+    assert overlay.data_quality == expected

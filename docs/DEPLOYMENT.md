@@ -1258,7 +1258,8 @@ as a failure, so a day is certified only on evidence from both feeds.
 `cleanup_trip_update_state` deletes one service date per transaction, so
 an interrupted cleanup never leaves a remnant date that would read as a
 sparse feed. That is also why the end-of-run
-cleanup deleting the last processed date's state is harmless: when the
+cleanup deleting the last processed date's state is harmless (for SFMTA
+it is held instead until the next date is derived, issue #304): when the
 next run's derive re-aggregates that date as D−1, its trip-update leg is
 not assessable (no rows with its `service_date`, whatever the next
 date's replay left in its evening window), so its stamp and coverage are
@@ -1357,9 +1358,24 @@ about 326k and 0.95). Consequences:
   changes an existing stamp). Scorecards exclude non-`complete` dates, so
   a report period needs the refresh to run through the day after its last
   date.
-- If D's own state or VP is pruned before D+1 is derived (e.g. an
-  `--end` backfill of old dates), D keeps `partial`: re-derive both with
-  `--start D --end D+1 --force`.
+- While D+1 is not derived, D's `trip_update_state` is held by every
+  deletion path (the refresh's cleanups and `apply_retention`, whose dry
+  run lists held dates), and `apply_retention` also keeps D's VP days.
+  The date before a day that is never derived (e.g. abandoned) is held
+  until that day is derived.
+- A rollup of D that finds no D+1 state and no D+1 `runs` stamps a
+  formerly `complete` D `partial` (typically a re-derive of a pruned
+  date). `--start D --end D+1 --force` restores D's tail, but if D+1's
+  stop rows were pruned too, D+1 is rebuilt without its own tail and
+  stamped `partial`. To leave no date short, extend the range to a date
+  whose stop rows are still retained (its tail survives a re-derive);
+  otherwise accept that the day after the last one you need ends
+  `partial`. One gap: if D was pruned and D+1 still has its rows and
+  `runs`, re-deriving D alone keeps `complete` without D's tail, so
+  re-derive D+1 with it.
+- When a derive step of D+1 fails, `run_daily_batch` does not re-aggregate
+  D from the partly written tail; the retry does. Limit: if D is itself a
+  target of the same run, it is still aggregated until D+1 is retried.
 - A single-date `--force` re-derive of D run *after* D+1 rewrites D-1's
   tail (re-anchored from D's own raw data) and leaves D's tail, which
   D+1's derive wrote, alone. Before the #279 fix the stale-key delete

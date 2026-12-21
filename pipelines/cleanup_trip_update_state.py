@@ -25,6 +25,12 @@ and succeeded (the SFMTA trip_update_state retention hookup, PR #229)
 retention is bounded by operator habit rather than a fixed schedule. An
 ad hoc non-default agency added later still needs its own invocation.
 
+Held dates (issue #304): for an agency with
+``completeness.post_midnight_filed_next_day`` (SFMTA), a date's rows are
+kept while the next date is not derived, so it can still be re-assessed.
+The newest date is therefore always held, and so is the date before a day
+that is never derived.
+
 Usage:
     uv run python pipelines/cleanup_trip_update_state.py
     uv run python pipelines/cleanup_trip_update_state.py --retention-days 14
@@ -41,6 +47,7 @@ from sqlalchemy import delete, func, select, text, tuple_
 from sqlalchemy.orm import Session
 
 from src.agency_config import load_agency_config, resolve_agency_db_url
+from src.data_completeness import state_dates_awaiting_next_day
 from src.database import get_session
 from src.models import TripUpdateState
 from src.timezones import local_today
@@ -61,6 +68,7 @@ def run_cleanup(
     dry_run: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
     before_date: date | None = None,
+    hold_for_next_day: bool = False,
 ) -> dict[str, int]:
     """Delete rows with ``service_date`` older than ``retention_days`` ago.
 
@@ -96,6 +104,12 @@ def run_cleanup(
             reuses the same dead space instead of growing the table by a day
             of state per date, while a recent date still keeps the normal
             ``retention_days`` window.
+        hold_for_next_day: Pass the agency's
+            ``completeness.post_midnight_filed_next_day``. Dates whose next
+            day is not derived are then kept, whatever the cutoff
+            (:func:`src.data_completeness.state_dates_awaiting_next_day`,
+            judged once before anything is deleted), and printed with the
+            reason.
 
     Returns:
         ``{"deleted": <row_count>}`` — the number of rows removed (or,
@@ -105,11 +119,18 @@ def run_cleanup(
     if before_date is not None:
         cutoff = min(cutoff, before_date)
 
+    held = state_dates_awaiting_next_day(db, cutoff) if hold_for_next_day else {}
+    for service_date, why in held.items():
+        print(f"cleanup_trip_update_state: holding {service_date}: {why}")
+
     if dry_run:
         count_stmt = (
             select(func.count())
             .select_from(TripUpdateState)
-            .where(TripUpdateState.service_date < cutoff)
+            .where(
+                TripUpdateState.service_date < cutoff,
+                TripUpdateState.service_date.notin_(list(held)),
+            )
         )
         return {"deleted": db.execute(count_stmt).scalar_one()}
 
@@ -146,7 +167,7 @@ def run_cleanup(
         .all()
     )
     total_deleted = 0
-    for service_date in dates:
+    for service_date in (d for d in dates if d not in held):
         batch_subq = (
             select(*pk_cols).where(TripUpdateState.service_date == service_date).limit(batch_size)
         )
@@ -226,6 +247,7 @@ def main() -> int:
             tz_name=cfg.timezone,
             dry_run=args.dry_run,
             before_date=args.before_date,
+            hold_for_next_day=cfg.completeness.post_midnight_filed_next_day,
         )
         if args.dry_run:
             print(f"DRY-RUN: would delete {counts}")

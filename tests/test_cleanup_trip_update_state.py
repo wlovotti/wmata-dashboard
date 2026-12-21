@@ -407,3 +407,105 @@ def test_cleanup_before_date_keeps_the_date_just_derived_and_later(pg_session):
     # A recent date keeps the normal retention window instead.
     run_cleanup(pg_session, before_date=today - timedelta(days=1))
     assert _remaining() == {"T_bd_recent"}
+
+
+# ---------------------------------------------------------------------------
+# Issue #304: hold a date's state until the next day is derived
+# ---------------------------------------------------------------------------
+
+_OLD = date(2019, 5, 1)
+_DERIVED = datetime(2019, 5, 10)
+
+
+def _seed_chain(session, derived: tuple[bool, ...]) -> None:
+    """One state row per consecutive date from ``_OLD``; ``derived[i]`` sets ``derived_at``."""
+    for i, is_derived in enumerate(derived):
+        session.add(
+            _make_state_row(
+                f"T{i}",
+                1,
+                service_date=_OLD + timedelta(days=i),
+                derived_at=_DERIVED if is_derived else None,
+            )
+        )
+    session.commit()
+
+
+def _left(session) -> list[int]:
+    """Day offsets from ``_OLD`` that still have state."""
+    dates = session.execute(select(TripUpdateState.service_date).distinct()).scalars()
+    return sorted((d - _OLD).days for d in dates if d < _OLD + timedelta(days=30))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("before_date", [None, _OLD + timedelta(days=30)])
+def test_cleanup_holds_dates_whose_next_day_is_not_derived(pg_session, before_date):
+    """Judged on the pre-pass state: deleting D+1 in the same pass does not hold D back.
+
+    Offsets 1 and 2 are derived, so 0 and 1 go. Offset 2 (next day underived),
+    3 (next day derived) and 4 (no next day) show the three outcomes.
+    """
+    from pipelines.cleanup_trip_update_state import run_cleanup
+
+    _seed_chain(pg_session, (False, True, True, False, True))
+
+    run_cleanup(pg_session, before_date=before_date, hold_for_next_day=True)
+
+    assert _left(pg_session) == [2, 4]
+
+
+@pytest.mark.integration
+def test_cleanup_without_the_flag_is_unchanged(pg_session):
+    """Agencies without the flag delete every date past the cutoff."""
+    from pipelines.cleanup_trip_update_state import run_cleanup
+
+    _seed_chain(pg_session, (False, False))
+
+    run_cleanup(pg_session)
+
+    assert _left(pg_session) == []
+
+
+@pytest.mark.integration
+def test_cleanup_dry_run_names_held_dates_and_why(pg_session, capsys):
+    """The dry run lists each held date with its reason and leaves it out of the count."""
+    from pipelines.cleanup_trip_update_state import run_cleanup
+
+    _seed_chain(pg_session, (False, True))
+    everything = run_cleanup(pg_session, dry_run=True)["deleted"]
+
+    held = run_cleanup(pg_session, dry_run=True, hold_for_next_day=True)["deleted"]
+
+    out = capsys.readouterr().out
+    assert held == everything - 1
+    assert f"holding {_OLD + timedelta(days=1)}" in out
+    assert f"no trip_update_state for {_OLD + timedelta(days=2)}" in out
+    assert f"holding {_OLD}:" not in out
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("agency, hold", [("sfmta", True), ("wmata", False)])
+def test_cli_passes_the_agency_hold_flag(monkeypatch, agency, hold):
+    """The CLI turns the hold on from the agency YAML."""
+    import pipelines.cleanup_trip_update_state as cleanup
+
+    seen = {}
+
+    class _Session:
+        """Just enough session for ``main``."""
+
+        def get_bind(self):
+            """No engine needed without ``--vacuum``."""
+            return None
+
+        def close(self):
+            """Nothing to close."""
+
+    monkeypatch.setattr(cleanup, "get_session", lambda **kwargs: _Session())
+    monkeypatch.setattr(cleanup, "resolve_agency_db_url", lambda cfg: "sqlite://")
+    monkeypatch.setattr(cleanup, "run_cleanup", lambda db, **kwargs: seen.update(kwargs) or {})
+    monkeypatch.setattr("sys.argv", ["cleanup", "--agency", agency])
+
+    cleanup.main()
+
+    assert seen["hold_for_next_day"] is hold

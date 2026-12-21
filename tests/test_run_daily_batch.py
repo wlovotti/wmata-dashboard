@@ -391,6 +391,59 @@ def test_date_held_in_earlier_invocation_is_not_aggregated_by_next_date(tmp_path
         runs.discard(d)
 
 
+@pytest.mark.parametrize(
+    "failing", ["pipelines.derive_stop_events", "pipelines.derive_stop_events_from_state"]
+)
+@pytest.mark.parametrize("targets_both", [False, True])
+def test_failed_derive_blocks_aggregating_its_day_shifted_date(
+    tmp_path, monkeypatch, failing, targets_both
+):
+    """#304: a half-derived D must not re-aggregate (and re-stamp) D-1.
+
+    Unless D-1 is itself a target of the same batch, which still aggregates it.
+    """
+    import pipelines.run_daily_batch as run_daily_batch_module
+    from pipelines.run_daily_batch import run_batch
+
+    d_prev, d = date(2026, 10, 2), date(2026, 10, 3)
+    cmds: list = []
+
+    class _Result:
+        """A subprocess result with a chosen exit code."""
+
+        def __init__(self, returncode):
+            """Store the exit code."""
+            self.returncode = returncode
+
+    def _fake_subprocess_run(cmd, **kwargs):
+        """Both derives of D report D-1 too; ``failing`` then exits non-zero."""
+        cmds.append(cmd)
+        day = date.fromisoformat(cmd[cmd.index("--date") + 1])
+        if day == d and cmd[2] == "pipelines.derive_stop_events_from_state":
+            kwargs["stdout"].write(f"SERVICE_DATES_WRITTEN:{d_prev},{d}\n")
+            kwargs["stdout"].flush()
+        return _Result(1 if (cmd[2] == failing and day == d) else 0)
+
+    monkeypatch.setattr(run_daily_batch_module.subprocess, "run", _fake_subprocess_run)
+    log = tmp_path / "x.log"
+    with log.open("a") as log_handle:
+        failures = run_batch(
+            [d_prev, d] if targets_both else [d],
+            log_handle,
+            snapshot_resolver=lambda x: None,
+            match_guard=lambda x, c: None,
+            housekeeping=False,
+            has_runs=lambda x: True,
+        )
+
+    aggregated = {
+        c[c.index("--date") + 1] for c in cmds if c[2] == "pipelines.upsert_system_metrics_daily"
+    }
+    assert failures > 0
+    assert (d_prev.isoformat() in aggregated) is targets_both
+    assert (f"SKIP aggregate for {d_prev}" in log.read_text()) is not targets_both
+
+
 def test_excluded_date_with_runs_is_not_reaggregated(tmp_path, monkeypatch):
     """A date that failed after aggregate_runs (so it HAS runs) is still protected by exclude."""
     from pipelines.run_daily_batch import run_batch
