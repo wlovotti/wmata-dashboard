@@ -469,7 +469,7 @@ def test_schedule_audit_empty_database(client):
 
 
 @pytest.mark.api
-def test_schedule_audit_default_sort_by_abs_minutes_per_day(client, db_session):
+def test_schedule_audit_default_sort_by_abs_minutes_per_day(client, db_session, monkeypatch):
     """Default sort is absolute slip × daily trips. Biggest leverage first.
 
     ROUTE_B SEG3: 60s × 600/30 / 60 = 20.0 min/day  (largest |minutes_per_day|)
@@ -477,6 +477,9 @@ def test_schedule_audit_default_sort_by_abs_minutes_per_day(client, db_session):
     ROUTE_B SEG4: 90s × 200/30 / 60 = 10.0 min/day
     ROUTE_A SEG2: 30s × 300/30 / 60 = 5.0 min/day
     """
+    # The expected values assume the full 30-day window; an agency id epoch
+    # inside the last 30 days would shorten it (and the divisor).
+    monkeypatch.setattr("api.main._id_epochs", lambda agency: ())
     _seed_schedule_audit_fixture(db_session)
     response = client.get("/api/schedule-audit")
     assert response.status_code == 200
