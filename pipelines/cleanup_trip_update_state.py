@@ -27,9 +27,10 @@ ad hoc non-default agency added later still needs its own invocation.
 
 Held dates (issue #304): for an agency with
 ``completeness.post_midnight_filed_next_day`` (SFMTA), a date's rows are
-kept while the next date is not derived, so it can still be re-assessed.
-The newest date is therefore always held, and so is the date before a day
-that is never derived.
+kept while the next date is not derived AND the date's
+``system_metrics_daily`` row is missing or not ``complete``, so it can
+still be promoted. The newest date is therefore held, and so is the date
+before a day that is never derived.
 
 Usage:
     uv run python pipelines/cleanup_trip_update_state.py
@@ -105,8 +106,9 @@ def run_cleanup(
             of state per date, while a recent date still keeps the normal
             ``retention_days`` window.
         hold_for_next_day: Pass the agency's
-            ``completeness.post_midnight_filed_next_day``. Dates whose next
-            day is not derived are then kept, whatever the cutoff
+            ``completeness.post_midnight_filed_next_day``. Dates not stamped
+            ``complete`` whose next day is not derived are then kept,
+            whatever the cutoff
             (:func:`src.data_completeness.state_dates_awaiting_next_day`,
             judged once before anything is deleted), and printed with the
             reason.

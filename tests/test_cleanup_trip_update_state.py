@@ -483,6 +483,36 @@ def test_cleanup_dry_run_names_held_dates_and_why(pg_session, capsys):
     assert f"holding {_OLD}:" not in out
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("quality, kept", [("complete", False), ("partial", True), (None, True)])
+def test_cleanup_holds_only_dates_not_stamped_complete(pg_session, quality, kept):
+    """With no next-day state, only a missing or non-``complete`` stamp holds a date.
+
+    ``complete`` with D+1 ``runs`` is a re-derived historical date: D+1 was
+    derived long ago and its state cleaned up since.
+    """
+    from pipelines.cleanup_trip_update_state import run_cleanup
+    from src.models import Run, SystemMetricsDaily
+
+    _seed_chain(pg_session, (True,))
+    if quality is not None:
+        pg_session.add(SystemMetricsDaily(service_date=_OLD.isoformat(), data_quality=quality))
+    pg_session.add(
+        Run(
+            service_date=(_OLD + timedelta(days=1)).isoformat(),
+            trip_id="t304",
+            route_id="R304",
+            direction_id=0,
+            source="trip_update",
+        )
+    )
+    pg_session.commit()
+
+    run_cleanup(pg_session, hold_for_next_day=True)
+
+    assert _left(pg_session) == ([0] if kept else [])
+
+
 @pytest.mark.smoke
 @pytest.mark.parametrize("agency, hold", [("sfmta", True), ("wmata", False)])
 def test_cli_passes_the_agency_hold_flag(monkeypatch, agency, hold):

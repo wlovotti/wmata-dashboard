@@ -53,8 +53,8 @@ delete):
 ``pipelines/cleanup_trip_update_state.run_cleanup`` (today-anchored; a
 date whose state goes before it is derived re-folds from S3 on replay).
 For an agency whose feed files post-midnight trips under the next day
-(issue #304) a date whose next day is not derived keeps both its state and
-its VP days, which are needed to re-assess it.
+(issue #304) a date not stamped ``complete`` whose next day is not derived
+keeps both its state and its VP days, which are needed to re-assess it.
 
 Rolling-window tables (``route_diagnostic_*``, ``cross_route_segment_rollup``,
 ``corridor_slip_rollup``) need nothing: the housekeeping refresh rebuilds

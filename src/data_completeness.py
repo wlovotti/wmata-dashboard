@@ -120,7 +120,8 @@ replay stops the date before it is derived.)
    re-aggregates D, which promotes D. So the newest SFMTA day is always
    ``partial`` until the next day is derived. So that D can still be
    re-assessed then, every deletion of ``trip_update_state`` holds D's rows
-   (and ``apply_retention`` D's VP days) until D+1 is derived
+   (and ``apply_retention`` D's VP days) while D is not ``complete`` and
+   D+1 is not derived
    (:func:`state_dates_awaiting_next_day`).
    The rollups also demote a stored ``complete`` when D+1 has neither
    state nor ``runs``: a re-derived pruned date would otherwise stay
@@ -140,7 +141,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from src.agency_config import AgencyConfig, CompletenessPolicy
-from src.models import TripUpdateState
+from src.models import SystemMetricsDaily, TripUpdateState
 from src.timezones import UTC, local_day_bounds_utc
 
 MIN_COVERAGE_FOR_MATERIALIZATION = 0.80
@@ -705,10 +706,13 @@ def state_dates_awaiting_next_day(db: Session, cutoff: date_type) -> dict[date_t
     """Return the state dates before ``cutoff`` that must not be deleted yet (#304).
 
     For an agency with ``post_midnight_filed_next_day``, D's
-    ``trip_update_state`` is needed to re-assess D once D+1 is derived, so
-    it is held while no D+1 row has ``derived_at``. Every deletion path
-    calls this once, before deleting anything, so removing D+1 in the same
-    pass cannot change the answer for D.
+    ``trip_update_state`` is needed to promote a provisional D once D+1 is
+    derived. It is held only while both are true: no D+1 row has
+    ``derived_at``, and D's ``system_metrics_daily`` row is missing or not
+    ``complete``. A ``complete`` D gains nothing from its state (a
+    re-derived historical date has no D+1 state left to find). Every
+    deletion path calls this once, before deleting anything, so removing
+    D+1 in the same pass cannot change the answer for D.
 
     Args:
         db: SQLAlchemy session.
@@ -723,7 +727,14 @@ def state_dates_awaiting_next_day(db: Session, cutoff: date_type) -> dict[date_t
         .distinct()
         .order_by(TripUpdateState.service_date)
     ).scalars()
-    legs = {d: post_midnight_leg(db, d) for d in dates.all()}
+    complete = set(
+        db.execute(
+            select(SystemMetricsDaily.service_date).where(
+                SystemMetricsDaily.data_quality == "complete"
+            )
+        ).scalars()
+    )
+    legs = {d: post_midnight_leg(db, d) for d in dates.all() if d.isoformat() not in complete}
     return {d: leg.problem for d, leg in legs.items() if not leg.derived}
 
 

@@ -1358,11 +1358,12 @@ about 326k and 0.95). Consequences:
   changes an existing stamp). Scorecards exclude non-`complete` dates, so
   a report period needs the refresh to run through the day after its last
   date.
-- While D+1 is not derived, D's `trip_update_state` is held by every
-  deletion path (the refresh's cleanups and `apply_retention`, whose dry
-  run lists held dates), and `apply_retention` also keeps D's VP days.
-  The date before a day that is never derived (e.g. abandoned) is held
-  until that day is derived.
+- D's `trip_update_state` is held by every deletion path (the refresh's
+  cleanups and `apply_retention`, whose dry run lists held dates) only
+  while D+1 is not derived **and** D's `system_metrics_daily` row is
+  missing or not `complete`; `apply_retention` then keeps D's VP days
+  too. The date before a day that is never derived (e.g. abandoned) is
+  held until that day is derived.
 - A rollup of D that finds no D+1 state and no D+1 `runs` stamps a
   formerly `complete` D `partial` (typically a re-derive of a pruned
   date). `--start D --end D+1 --force` restores D's tail, but if D+1's
@@ -1370,12 +1371,15 @@ about 326k and 0.95). Consequences:
   stamped `partial`. To leave no date short, extend the range to a date
   whose stop rows are still retained (its tail survives a re-derive);
   otherwise accept that the day after the last one you need ends
-  `partial`. One gap: if D was pruned and D+1 still has its rows and
-  `runs`, re-deriving D alone keeps `complete` without D's tail, so
-  re-derive D+1 with it.
+  `partial`. One gap: for a pruned D whose tail rows are gone while D+1
+  still has `runs`, re-deriving D alone keeps `complete` without the
+  tail, so re-derive D+1 with it.
 - When a derive step of D+1 fails, `run_daily_batch` does not re-aggregate
   D from the partly written tail; the retry does. Limit: if D is itself a
   target of the same run, it is still aggregated until D+1 is retried.
+- A second rare limit: if D+1's derive crashes partway and a cleanup or
+  retention is run by hand before the retry, D's state can be released
+  and D stays `partial`. Recovery: `--start D --end D+1 --force`.
 - A single-date `--force` re-derive of D run *after* D+1 rewrites D-1's
   tail (re-anchored from D's own raw data) and leaves D's tail, which
   D+1's derive wrote, alone. Before the #279 fix the stale-key delete
