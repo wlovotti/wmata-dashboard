@@ -1956,6 +1956,12 @@ def _revision_line(entry: dict) -> str:
     return f"- {subject}, {_STATISTIC_LABELS[statistic]}: {values[0]} to {values[1]}"
 
 
+_REVISION_SCOPE_TEXT = (
+    "Only the Summary's headline metrics are compared, so other figures in this report may "
+    "differ too."
+)
+
+
 def _render_revision(revision: dict) -> list[str]:
     """Revision paragraph and list of moved figures, from the ``revision`` block only."""
     generated = revision.get("previous_generated_at_utc")
@@ -1963,12 +1969,17 @@ def _render_revision(revision: dict) -> list[str]:
     digest = revision.get("previous_source_digest")
     sentence = (
         "Revision: this report supersedes the version generated "
-        f"{generated[:10] if generated else 'at an unrecorded time'} "
+        f"{generated.replace('T', ' ') + ' UTC' if generated else 'at an unrecorded time'} "
         f"(generator commit {f'`{commit[:12]}`' if commit else 'not recorded'}, "
         f"source digest {f'`{digest[:16]}`' if digest else 'not recorded'})."
     )
-    if revision.get("reason"):
-        sentence += f" Reason: {revision['reason']}"
+    reason = revision.get("reason")
+    if reason:
+        closed = reason.rstrip()
+        if not closed.endswith((".", "!", "?")):
+            closed += "."
+        sentence += f" Reason: {closed}"
+    sentence += f" {_REVISION_SCOPE_TEXT}"
     if not revision["moved"]:
         return [f"{sentence} No headline figure changed at the precision shown."]
     return [

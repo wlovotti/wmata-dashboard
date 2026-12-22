@@ -2070,7 +2070,7 @@ def test_revision_note_renders_from_the_block_only():
 
     head = md[: md.index("## Summary")]
     assert (
-        "Revision: this report supersedes the version generated 2026-12-02 "
+        "Revision: this report supersedes the version generated 2026-12-02 20:30:04 UTC "
         "(generator commit `37014f6b2a84`, source digest `b308f9b707514d5f`)." in head
     )
     assert "Reason: A day was re-derived." in head
@@ -2248,4 +2248,142 @@ def test_cli_revision_reason_needs_a_superseded_version(scratch_repo, capsys):
     rc = cli.main([*_CLI_ARGS, "--out", str(out), "--revision-reason", "Why."])
     assert rc == 2
     assert "--revision-reason" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.smoke
+def test_cli_compares_with_main_after_a_regeneration_is_committed_on_a_branch(scratch_repo, capsys):
+    """A regeneration committed on a branch is unpublished: main's version stays superseded."""
+    published = _publish(scratch_repo, 60.0)
+    _git_in(scratch_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git_in(scratch_repo, "checkout", "-q", "-b", "regen")
+    out = scratch_repo / "reports"
+    _generate(out)
+    _git_in(scratch_repo, "add", "reports")
+    _git_in(scratch_repo, "commit", "-q", "-m", "regenerate")
+    capsys.readouterr()
+
+    card = _generate(out)
+
+    assert [e["previous"] for e in card["revision"]["moved"]] == [60.0]
+    said = capsys.readouterr().out
+    assert f"supersedes the version generated {published['generated_at_utc']} UTC" in said
+    assert "merge base of HEAD and origin/main" in said
+    assert "origin/main unavailable" not in said
+
+
+@pytest.mark.smoke
+def test_cli_says_what_it_superseded_including_the_head_fallback(scratch_repo, tmp_path, capsys):
+    """Every run prints one line: the version superseded and its source, or that there is none."""
+    out = scratch_repo / "reports"
+    _generate(out)
+    assert "no superseded version found (origin/main unavailable" in capsys.readouterr().out
+
+    published = _publish(scratch_repo, 60.0)
+    capsys.readouterr()
+    _generate(out)
+    said = capsys.readouterr().out
+    commit = published["provenance"]["git_commit"]
+    short = commit[:12] if commit else "not recorded"
+    assert f"UTC (commit {short}) from HEAD:reports/{_STEM}.json" in said
+    assert "origin/main unavailable" in said
+
+    named = tmp_path / "named.json"
+    named.write_text(json.dumps(published))
+    _generate(out, "--supersedes", str(named))
+    assert f"from {named}" in capsys.readouterr().out
+
+    _git_in(scratch_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _generate(tmp_path / "elsewhere")
+    assert "no superseded version found\n" in capsys.readouterr().out
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "reason, printed",
+    [
+        ("A day was re-derived", "Reason: A day was re-derived. "),
+        ("Why?", "Reason: Why? "),
+        ("Fixed!", "Reason: Fixed! "),
+    ],
+)
+def test_revision_reason_is_closed_when_rendered_and_stored_verbatim(reason, printed):
+    """A reason without closing punctuation gets a full stop in the report only."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    current["revision"] = sc.build_revision(previous, current, reason=reason)
+    assert current["revision"]["reason"] == reason
+    assert printed in sc.render_markdown(current)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("changed", [False, True])
+def test_revision_paragraph_says_what_is_compared(changed):
+    """The paragraph itself warns that only the headline figures are compared."""
+    previous = _committed_november()
+    current = copy.deepcopy(previous)
+    if changed:
+        current["agencies"]["wmata"]["metrics"]["otp"]["mean"] += 1
+    current["revision"] = sc.build_revision(previous, current)
+    md = sc.render_markdown(current)
+    assert (
+        "Only the Summary's headline metrics are compared, so other figures in this report "
+        "may differ too." in md[: md.index("## Summary")]
+    )
+
+
+@pytest.mark.smoke
+def test_cli_writes_neither_file_when_rendering_fails(scratch_repo, tmp_path, monkeypatch):
+    """A rendering failure leaves no JSON without its Markdown."""
+
+    def _fail(card):
+        """Stand in for a renderer bug."""
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(cli, "render_markdown", _fail)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError):
+        cli.main([*_CLI_ARGS, "--out", str(out)])
+    assert not out.exists()
+
+
+def _set_path(card: dict, path: tuple, value) -> None:
+    """Set ``card[path[0]][path[1]]... = value``."""
+    for key in path[:-1]:
+        card = card[key]
+    card[path[-1]] = value
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "path, value",
+    [
+        (("period",), []),
+        (("agencies",), []),
+        (("agencies", "wmata"), None),
+        (("agencies", "wmata", "metrics"), []),
+        (("agencies", "wmata", "metrics", "otp"), 3),
+        (("agencies", "wmata", "metrics", "otp", "mean"), "70"),
+        (("agencies", "wmata", "metrics", "otp", "median"), True),
+        (("agencies", "wmata", "metrics", "otp", "min"), [1]),
+        (("agencies", "wmata", "metrics", "otp", "max"), {"value": "x", "date": "2026-10-01"}),
+        (("provenance",), "abc"),
+        (("provenance", "git_commit"), 5),
+        (("generated_at_utc",), 5),
+    ],
+)
+def test_cli_malformed_superseded_json_is_a_clear_error(
+    scratch_repo, tmp_path, capsys, path, value
+):
+    """A previous JSON of the wrong shape exits 2 with a message and writes nothing."""
+    card = _generate(tmp_path / "seed")
+    _set_path(card, path, value)
+    named = tmp_path / "named.json"
+    named.write_text(json.dumps(card))
+    out = tmp_path / "out"
+
+    rc = cli.main([*_CLI_ARGS, "--out", str(out), "--supersedes", str(named)])
+
+    assert rc == 2
+    assert "is not a scorecard JSON" in capsys.readouterr().err
     assert not out.exists()
