@@ -139,6 +139,18 @@ def local_midnight_as_utc(date, tz_name):
     return aware.astimezone(UTC).replace(tzinfo=None)
 
 
+def local_wall_clock_as_utc(date, hours, tz_name):
+    """Convert "``hours`` o'clock" on ``date`` in ``tz_name`` to naive UTC.
+
+    ``hours`` is wall-clock time counted from local midnight and may be 24
+    or more, as in GTFS stop times (27 = 03:00 local on the next date).
+    Wall clock, not elapsed time: the result is the same local reading
+    across a DST transition.
+    """
+    local = datetime.combine(date, datetime.min.time()) + timedelta(hours=hours)
+    return local.replace(tzinfo=ZoneInfo(tz_name)).astimezone(UTC).replace(tzinfo=None)
+
+
 def local_day_bounds_utc(date, tz_name):
     """Return (start, end) naive-UTC datetimes spanning one local service day.
 

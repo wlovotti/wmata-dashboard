@@ -6,6 +6,11 @@
 name: sfmta
 display_name: SFMTA (Muni)
 timezone: America/Los_Angeles
+# 511.org keeps yesterday's start_date (D) on a vehicle waiting to start its D+1
+# morning trip, until the trip starts. The archive replay drops predictions filed
+# under D at or after this many wall-clock hours from D's local midnight
+# (27 = 03:00 on D+1), so they can't overwrite D's record (issue #306).
+trip_update_service_day_end_hour: 27
 api:
   key_env: SFMTA_API_KEY
   auth: query

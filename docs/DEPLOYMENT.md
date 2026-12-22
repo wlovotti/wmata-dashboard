@@ -1396,6 +1396,16 @@ about 326k and 0.95). Consequences:
   comes from D's own state and VP, so the latest WMATA date is whole
   once its raw window has closed.
 
+**Muni next-day predictions under yesterday's date (issue #306).** A
+vehicle waiting to start its D+1 morning trip still carries `start_date`
+D until about the scheduled start. The replay drops rows labelled D whose
+predicted arrival (poll time when null) is at or after
+`trip_update_service_day_end_hour` wall-clock hours from D's local
+midnight (`sfmta.yaml`: 27, i.e. 03:00 on D+1; unset for WMATA) and
+prints how many. Rows stored before this are not repaired: a re-derive
+does not remove phantom runs, and they age out of the local DB under
+Muni's 35-day retention once the owner applies it.
+
 **Single instance.** A non-dry run holds the main checkout's
 `logs/.pull-and-derive.lock.d` (§12.0). A second run exits 75 naming the
 holder. Arguments are validated first (`refresh_by_day --check-args`): a

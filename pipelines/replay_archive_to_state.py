@@ -15,6 +15,10 @@ The tool is cross-date safe: rows for service_dates other than the
 target are silently skipped, so backfilling 2026-05-18 cannot corrupt
 the 2026-05-19 rows the running collector is writing.
 
+An agency whose feed files the next day's predictions under the previous
+``start_date`` (SFMTA) sets ``trip_update_service_day_end_hour``; rows
+labelled D at or after that hour are dropped (issue #306).
+
 Multi-agency (NOTES-96): pass ``--agency`` (matching a
 ``config/agencies/<agency>.yaml``) to replay a non-WMATA archive with the
 correct service-date timezone, default archive directory, and target
@@ -46,7 +50,7 @@ from src.agency_config import MissingAgencyDatabaseUrlError, load_agency_config
 from src.agency_config import resolve_agency_db_url as _resolve_agency_db_url
 from src.database import get_session
 from src.models import Run, TripUpdateState, TuArchiveReplayedFile
-from src.timezones import from_epoch_naive_utc, utcnow_naive
+from src.timezones import from_epoch_naive_utc, local_wall_clock_as_utc, utcnow_naive
 from src.upsert_helpers import upsert_trip_update_state
 from src.wmata_collector import dedupe_trip_update_rows
 
@@ -159,7 +163,8 @@ def _fold_archive_file(
     target_date: date_type,
     folded: dict[tuple[str, int], dict],
     early_exit: bool,
-) -> int:
+    cutoff: datetime | None = None,
+) -> tuple[int, datetime | None, int]:
     """Read one archive file's polls and fold matching rows into ``folded``.
 
     Groups consecutive lines sharing one snapshot_ts (one archived poll
@@ -190,16 +195,25 @@ def _fold_archive_file(
     target_date but not resolved to it either) neither resets nor
     advances the streak.
 
+    ``cutoff`` (naive UTC, ``None`` = keep everything): a ``target_date``
+    row whose instant — ``predicted_arrival_ts``, or ``snapshot_ts`` when
+    the prediction is null — is at or after it is skipped entirely (issue
+    #306: it describes a vehicle waiting for the next day's trip). The
+    early exit above judges polls before this filter, so the filter can
+    never end reading early.
+
     Mutates ``folded`` in place (so multiple files, primary and
     supplement, accumulate into one shared fold) and returns
-    ``(rows, max_snapshot_ts)``: the number of rows counted (post
+    ``(rows, max_snapshot_ts, skipped)``: the number of rows folded (post
     same-poll dedup, pre-fold-collapse) from this file alone, and the
-    greatest ``snapshot_ts`` among them (``None`` when zero rows matched)
-    — recorded on the file's manifest row for ``_plan_replay``'s
-    ordering guard.
+    greatest ``snapshot_ts`` among them (``None`` when zero rows were
+    folded) — both recorded on the file's manifest row, the latter for
+    ``_plan_replay``'s ordering guard — and the number of rows ``cutoff``
+    dropped, which count towards neither.
     """
     total = 0
     max_ts: datetime | None = None
+    skipped = 0
     consecutive_past_target_polls = 0
     for _snapshot_key, poll_lines in itertools.groupby(
         _iter_jsonl_zst(path), key=lambda r: r.get("snapshot_ts")
@@ -228,8 +242,11 @@ def _fold_archive_file(
                 continue
 
             snapshot_ts = row["snapshot_ts"]
-            vehicle_id = row.get("vehicle_id")
             predicted_arrival_ts = _parse_dt(row.get("predicted_arrival_ts"))
+            if cutoff is not None and (predicted_arrival_ts or snapshot_ts) >= cutoff:
+                skipped += 1
+                continue
+            vehicle_id = row.get("vehicle_id")
             key = (row["trip_id"], row["stop_sequence"])
             cur = folded.get(key)
             if cur is None:
@@ -265,7 +282,7 @@ def _fold_archive_file(
             if max_ts is None or snapshot_ts > max_ts:
                 max_ts = snapshot_ts
 
-    return total, max_ts
+    return total, max_ts, skipped
 
 
 def _file_epoch(path: Path) -> int | None:
@@ -403,6 +420,13 @@ def replay_archive_for_date(
     silently skipped — defensive against midnight-crossing files that
     might contain a few rows belonging to the adjacent service-day.
 
+    **Service-day end (issue #306):** when the agency config sets
+    ``trip_update_service_day_end_hour``, rows labelled ``target_date``
+    at or after that wall-clock hour are dropped, not refiled: the next
+    day's real rows arrive under their own ``start_date``. The number
+    dropped is printed when non-zero. Rows already in the database are
+    left as they are.
+
     **File manifest (replay manifest, PR #245):** every file folded for ``target_date``
     is recorded in ``tu_archive_replayed_files`` keyed by
     ``(filename, target_service_date)``, in the same transaction as the
@@ -475,7 +499,7 @@ def replay_archive_for_date(
 
     Returns:
         The number of snapshot lines that matched ``target_date`` after
-        same-poll dedup and were folded (note: not the row-count in
+        same-poll dedup and the service-day-end cutoff and were folded (note: not the row-count in
         state — many snapshots collapse to one state row by design).
 
     Raises:
@@ -602,16 +626,25 @@ def replay_archive_for_date(
     # / "_pred_ts" track which snapshot each conditional field last came
     # from so ordering is by snapshot_ts, not file iteration order.
     folded: dict[tuple[str, int], dict] = {}
+    end_hour = cfg.trip_update_service_day_end_hour
+    cutoff = None if end_hour is None else local_wall_clock_as_utc(target_date, end_hour, tz_name)
     total = 0
+    total_dropped = 0
     per_file: list[tuple[Path, int, datetime | None]] = []
     for p in paths:
         if p not in to_fold_set:
             continue
-        n, max_ts = _fold_archive_file(
-            p, tz_name=tz_name, target_date=target_date, folded=folded, early_exit=False
+        n, max_ts, dropped = _fold_archive_file(
+            p,
+            tz_name=tz_name,
+            target_date=target_date,
+            folded=folded,
+            early_exit=False,
+            cutoff=cutoff,
         )
         per_file.append((p, n, max_ts))
         total += n
+        total_dropped += dropped
     for p in supplement_paths:
         if p not in to_fold_set:
             continue
@@ -623,11 +656,17 @@ def replay_archive_for_date(
         # multi-hundred-MB file for rows that will only be filtered out.
         # Only ever applied to the D+1 supplement, never the primary
         # date's own file(s), which are always read in full.
-        n, max_ts = _fold_archive_file(
-            p, tz_name=tz_name, target_date=target_date, folded=folded, early_exit=True
+        n, max_ts, dropped = _fold_archive_file(
+            p,
+            tz_name=tz_name,
+            target_date=target_date,
+            folded=folded,
+            early_exit=True,
+            cutoff=cutoff,
         )
         per_file.append((p, n, max_ts))
         total += n
+        total_dropped += dropped
 
     rows_out = [{k: v for k, v in cur.items() if not k.startswith("_")} for cur in folded.values()]
     for i in range(0, len(rows_out), chunk_size):
@@ -649,6 +688,11 @@ def replay_archive_for_date(
     )
     db.flush()
 
+    if total_dropped:
+        print(
+            f"Skipped {total_dropped} snapshot rows filed under {target_date} at or after "
+            f"hour {end_hour} of that service day (next-day predictions, issue #306)."
+        )
     print(f"Replayed {total} snapshot rows for {target_date} ({len(rows_out)} state rows).")
     return total
 
