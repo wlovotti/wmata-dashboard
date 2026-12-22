@@ -168,8 +168,8 @@ function RouteDetail() {
   // `days`-window series (NOTES-140 — previously a hardcoded 30) can drive
   // both the sparkline block and the per-KPI-card 7-vs-prior-7-day deltas
   // above. Three fetches: OTP and excess_trip_time come from
-  // route_metrics_daily, service_delivered is computed live per service
-  // date (NOTES-37 / endpoint extension). NOTES-43 added the
+  // route_metrics_daily, service_delivered from the stored daily trip
+  // counts (issue #314). NOTES-43 added the
   // excess_trip_time trend.
   //
   // Build filter querystring fragment shared across the three trend fetches.

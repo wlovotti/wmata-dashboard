@@ -1010,6 +1010,7 @@ def compute_ewt_for_route_date(
     service_date: date_type,
     tz_name: str = "America/New_York",
     agency: str = "wmata",
+    gtfs_snapshot_id: int | None = None,
 ) -> list[dict]:
     """Compute EWT for one (route, service_date), one row per time_period.
 
@@ -1035,12 +1036,15 @@ def compute_ewt_for_route_date(
     The scheduled side resolves against the EXACT `service_date`
     (NOTES-109 — `_scheduled_headways_by_cell_hour_for_date`), not a
     day_type/modal representative day; `day_type` in the returned rows is
-    descriptive metadata only (see `_day_type_for`).
+    descriptive metadata only (see `_day_type_for`). `gtfs_snapshot_id` pins
+    it to one GTFS snapshot; default is the live one.
     """
     service_date_str = service_date.isoformat()
     day_type = _day_type_for(service_date)
 
-    sched_by_cell_hour = _scheduled_headways_by_cell_hour_for_date(db, route_id, service_date)
+    sched_by_cell_hour = _scheduled_headways_by_cell_hour_for_date(
+        db, route_id, service_date, gtfs_snapshot_id
+    )
     obs_by_cell_hour = _observed_headways_by_cell_hour(db, route_id, service_date_str, tz_name)
     gate_sec = get_cell_hour_gate_sec(route_id, agency)
 
@@ -1192,6 +1196,7 @@ def compute_ewt_headline_for_route(
     period_key: str = "all",
     tz_name: str = "America/New_York",
     agency: str = "wmata",
+    gtfs_snapshot_id: int | None = None,
 ) -> dict:
     """Single-route EWT collapsed to one rider-weighted number for the day.
 
@@ -1218,7 +1223,8 @@ def compute_ewt_headline_for_route(
     The scheduled side resolves against the EXACT `service_date`
     (NOTES-109 — `_scheduled_headways_by_cell_hour_for_date`), not a
     day_type/modal representative day; the returned `day_type` is
-    descriptive metadata only.
+    descriptive metadata only. `gtfs_snapshot_id` pins it to one GTFS
+    snapshot; default is the live one.
 
     `agency` (PR #242 review finding 5) selects the cell-hour gate tier —
     see `compute_ewt_for_route_date`'s docstring. This is the live-request
@@ -1229,7 +1235,9 @@ def compute_ewt_headline_for_route(
     service_date_str = service_date.isoformat()
     day_type = _day_type_for(service_date)
 
-    sched_by_cell_hour = _scheduled_headways_by_cell_hour_for_date(db, route_id, service_date)
+    sched_by_cell_hour = _scheduled_headways_by_cell_hour_for_date(
+        db, route_id, service_date, gtfs_snapshot_id
+    )
     obs_by_cell_hour = _observed_headways_by_cell_hour(db, route_id, service_date_str, tz_name)
     gate_sec = get_cell_hour_gate_sec(route_id, agency)
 
