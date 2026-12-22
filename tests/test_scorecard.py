@@ -1283,7 +1283,7 @@ def test_committed_october_report_rerenders_byte_identical():
 @pytest.mark.smoke
 @pytest.mark.parametrize("month", ["2026-10-01_2026-10-31", "2026-11-01_2026-11-30"])
 def test_committed_reports_rerender_byte_identical(month):
-    """Both committed reports predate the next-day rule and must render unchanged."""
+    """Each committed report's Markdown is exactly what its JSON renders to."""
     from pathlib import Path
 
     reports = Path(__file__).resolve().parent.parent / "reports"
@@ -1985,9 +1985,23 @@ def test_epoch_held_date_reads_no_is_current_service_sets_and_renders_plainly(db
 
 
 def _committed_november() -> dict:
-    """The committed November 2026 scorecard JSON, as a fresh dict."""
+    """The committed November 2026 scorecard as first published on 2026-12-02, a fresh dict.
+
+    The report has since been regenerated (PR #309), so the identity and the
+    Muni figures the tests compare are pinned, and its revision block dropped.
+    """
     reports = Path(__file__).resolve().parent.parent / "reports"
-    return json.loads((reports / "scorecard_wmata_2026-11-01_2026-11-30.json").read_text())
+    card = json.loads((reports / "scorecard_wmata_2026-11-01_2026-11-30.json").read_text())
+    card.pop("revision", None)
+    card["generated_at_utc"] = "2026-12-02T20:30:04"
+    card["provenance"]["git_commit"] = "37014f6b2a8437a7c24623aa96c797ea54ac2118"
+    card["provenance"]["source_digest"] = (
+        "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373"
+    )
+    sd = card["agencies"]["sfmta"]["metrics"]["service_delivered"]
+    sd["mean"] = 0.9360637452997477
+    sd["min"] = {"value": 0.8956971103142797, "date": "2026-11-30"}
+    return card
 
 
 def _moved_keys(revision: dict) -> set[tuple]:
