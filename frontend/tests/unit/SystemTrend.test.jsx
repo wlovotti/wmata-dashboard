@@ -72,4 +72,10 @@ describe('SystemTrend change arrows', () => {
     renderTrend({ ewt: 128, ewtPrior: 128, bunching: 0.0358, bunchingPrior: 0.0375 })
     expect(screen.getByText('→ -0.17 pp')).toBeVisible()
   })
+
+  test('a change that rounds to zero carries no minus sign', () => {
+    renderTrend({ ewt: 128, ewtPrior: 128.3, bunching: 0.04, bunchingPrior: 0.04001 })
+    expect(screen.getByText('→ 0s')).toBeVisible()
+    expect(screen.getByText('→ 0.00 pp')).toBeVisible()
+  })
 })

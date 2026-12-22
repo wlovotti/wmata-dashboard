@@ -466,7 +466,9 @@ function TimepointTable({ timepoints, directionLabel }) {
  * Fetches GET /api/routes/{routeId}/diagnosis?period={period}. Shows:
  *   - The narrative text when cached.
  *   - A stale-data banner when is_stale=true (profile changed since generation).
- *   - A "not generated yet" message when the endpoint returns 404.
+ *
+ * Renders nothing while loading or when the endpoint returns 404 (narratives
+ * are generated offline, and most routes have none).
  *
  * @param {{ routeId: string, period: string }} props
  */
@@ -509,15 +511,6 @@ function NarrativeSection({ routeId, period, agency }) {
     return () => { cancelled = true }
   }, [routeId, period, agency])
 
-  if (loading) {
-    return (
-      <div className="mt-6">
-        <h3 className="diagnosis-section-heading">Narrative</h3>
-        <p className="panel-loading-text">Loading narrative…</p>
-      </div>
-    )
-  }
-
   if (error) {
     return (
       <div className="mt-6">
@@ -527,9 +520,7 @@ function NarrativeSection({ routeId, period, agency }) {
     )
   }
 
-  // Narratives are generated offline; with none for this route there is
-  // nothing a reader can act on, so show no section at all.
-  if (notFound) return null
+  if (loading || notFound) return null
 
   if (!data) return null
 

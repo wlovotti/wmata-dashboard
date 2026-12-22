@@ -3010,8 +3010,10 @@ AGENCY_COMPARISON_METRICS = ("otp", "service_delivered", "swt", "ewt", "bunching
 AGENCY_COMPARISON_WINDOW_START = date_type(2026, 7, 23)
 
 AGENCY_COMPARISON_CAVEATS = [
-    "On-time means 2 minutes early to 7 minutes late for both agencies. Each "
-    "agency's own published standard differs, so these won't match its reports.",
+    "On-time means 2 minutes early to 7 minutes late at every stop, for both "
+    "agencies. Neither agency reports it this way (WMATA counts only its "
+    "timepoints; Muni uses its own standard), so these won't match their "
+    "published figures.",
     "On-time performance and service delivered cover every route in each feed. "
     "Muni's therefore include light rail and cable cars; WMATA's are bus only. "
     "Wait, bunching and service-level figures are bus only for both.",
@@ -3025,7 +3027,9 @@ AGENCY_COMPARISON_CAVEATS = [
     "Route distributions count every route equally, however many riders it "
     "carries; we have no ridership data. The 75% and 95% thresholds are "
     "WMATA's targets, applied to both agencies.",
-    "Days flagged partial had gaps in data collection. They are included, with lower confidence.",
+    "Days flagged partial are incomplete: data collection had a gap or, for "
+    "Muni's newest day, late-night trips aren't processed yet. They are "
+    "included, with lower confidence.",
     "Muni's data comes from 511.org, which sometimes repeats a stop within a "
     "trip. Treat Muni figures as directionally reliable, not exact.",
 ]

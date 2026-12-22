@@ -7,6 +7,11 @@ const SD_LINE_COLOR = '#0E8A6F'
 const EWT_LINE_COLOR = '#C8102E'
 const BUN_LINE_COLOR = '#7C3AED'
 
+/** `toFixed` without the "-0" a tiny negative change would otherwise print. */
+function unsignedZero(value, digits) {
+  return (Number(value.toFixed(digits)) || 0).toFixed(digits)
+}
+
 /**
  * Top-of-page system trend strip: four sparklines (OTP, service-delivered,
  * EWT, bunching) with an N-vs-prior-N delta on each, N being the time-window
@@ -222,7 +227,7 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
             {ewtDelta && (
               <DeltaIndicator
                 delta={ewtDelta.delta}
-                format={(d) => `${d.toFixed(0)}s`}
+                format={(d) => `${unsignedZero(d, 0)}s`}
                 lowerIsBetter
                 title={ewtDeltaTitle(ewtDelta)}
               />
@@ -254,7 +259,7 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
             {bunDelta && (
               <DeltaIndicator
                 delta={bunDelta.delta}
-                format={(d) => `${d.toFixed(2)} pp`}
+                format={(d) => `${unsignedZero(d, 2)} pp`}
                 lowerIsBetter
                 title={bunDeltaTitle(bunDelta)}
               />

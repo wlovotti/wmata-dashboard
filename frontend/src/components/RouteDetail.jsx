@@ -357,6 +357,12 @@ function RouteDetail() {
   // Active-filter chip (NOTES-41) — only shown when at least one filter is
   // non-default. Keeps the unfiltered view chrome-free.
   const filterActive = dayType !== 'all' || period !== 'all'
+  // First delta that draws an arrow, OTP preferred. Null when every delta has
+  // too few days, in which case the tiles show no arrows to explain.
+  const arrowDelta =
+    [routeData.deltas?.otp, ...Object.values(routeData.deltas || {})].find(
+      (d) => d?.valid && d.value != null,
+    ) ?? null
   const filterChipText = filterActive
     ? `Filter: ${[
         dayType !== 'all' ? _labelFor(DAY_TYPE_OPTIONS, dayType) : null,
@@ -451,10 +457,14 @@ function RouteDetail() {
       {hasMetrics && routeData.live_metrics_as_of_date && (
         <p className="tile-period-note">
           <strong>{formatServiceDate(routeData.live_metrics_as_of_date)}</strong>, the latest{' '}
-          {dayType !== 'all' ? 'matching ' : ''}day with data. Arrows compare the last 7
-          calendar days
-          {routeData.deltas?.otp?.current_n < 7 && ` (${routeData.deltas.otp.current_n} with data)`}{' '}
-          with the 7 before.
+          {dayType !== 'all' ? 'matching ' : ''}day with data.
+          {arrowDelta != null && (
+            <>
+              {' '}Arrows compare the last 7 calendar days
+              {arrowDelta.current_n < 7 && ` (${arrowDelta.current_n} complete)`} with the 7
+              before{filterActive && ', across all days and hours'}.
+            </>
+          )}
         </p>
       )}
 

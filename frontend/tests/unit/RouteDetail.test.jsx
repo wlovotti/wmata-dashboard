@@ -66,9 +66,9 @@ function mockFetch(overrides = {}) {
   )
 }
 
-function renderDetail() {
+function renderDetail(path = '/route/D72') {
   return render(
-    <MemoryRouter initialEntries={['/route/D72']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/route/:routeId" element={<RouteDetail />} />
       </Routes>
@@ -125,14 +125,31 @@ describe('RouteDetail tile dates', () => {
     expect(await screen.findByText('(Tue, Dec 15, 2026)')).toBeVisible()
   })
 
-  test('says how many of the 7 calendar days behind the arrows have data', async () => {
+  test('says how many of the 7 calendar days behind the arrows are complete', async () => {
     mockFetch({
       live_metrics_as_of_date: '2026-12-17',
       deltas: { otp: { value: 2.7, valid: true, current_n: 3, prior_n: 7 } },
     })
     renderDetail()
     expect(
-      await screen.findByText(/last 7 calendar days \(3 with data\) with the 7 before/),
+      await screen.findByText(/last 7 calendar days \(3 complete\) with the 7 before/),
     ).toBeVisible()
+  })
+
+  test('does not explain arrows when no delta has enough days to draw one', async () => {
+    mockFetch({
+      live_metrics_as_of_date: '2026-12-17',
+      deltas: { otp: { value: null, valid: false, current_n: 2, prior_n: 7 } },
+    })
+    renderDetail()
+    expect(await screen.findByText('Thu, Dec 17, 2026')).toBeVisible()
+    expect(screen.queryByText(/Arrows compare/)).not.toBeInTheDocument()
+  })
+
+  test('says the arrows ignore an active filter', async () => {
+    mockFetch({ live_metrics_as_of_date: '2026-12-12' })
+    renderDetail('/route/D72?day_type=saturday')
+    expect(await screen.findByText(/latest matching day/)).toBeVisible()
+    expect(screen.getByText(/across all days and hours/)).toBeVisible()
   })
 })
