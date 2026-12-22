@@ -190,3 +190,30 @@ def test_parse_id_epochs_rejects_bad_values(raw):
 
     with pytest.raises(ValueError, match="id_epochs"):
         parse_id_epochs(raw, "test.yaml")
+
+
+@pytest.mark.smoke
+def test_trip_update_service_day_end_hour_loads_per_agency():
+    """SFMTA cuts date-D predictions at hour 27; WMATA has no cutoff (issue #306)."""
+    assert load_agency_config("sfmta").trip_update_service_day_end_hour == 27
+    assert load_agency_config("wmata").trip_update_service_day_end_hour is None
+
+
+@pytest.mark.smoke
+def test_parse_trip_update_service_day_end_hour_accepts_none_and_ints():
+    """A missing key means no cutoff; integers of 24 or more pass through."""
+    from src.agency_config import parse_trip_update_service_day_end_hour
+
+    assert parse_trip_update_service_day_end_hour(None) is None
+    assert parse_trip_update_service_day_end_hour(24) == 24
+    assert parse_trip_update_service_day_end_hour(27) == 27
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("raw", ["27", 27.0, True, 23, 3, 0, -1, [27]])
+def test_parse_trip_update_service_day_end_hour_rejects_bad_values(raw):
+    """Non-integers (bools included) and hours inside the service day fail loudly."""
+    from src.agency_config import parse_trip_update_service_day_end_hour
+
+    with pytest.raises(ValueError, match="trip_update_service_day_end_hour in test.yaml"):
+        parse_trip_update_service_day_end_hour(raw, "test.yaml")

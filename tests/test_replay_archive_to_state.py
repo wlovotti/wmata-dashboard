@@ -1247,3 +1247,335 @@ def test_replay_does_not_refold_manifested_date_that_folded_zero_rows(tmp_path, 
         replay_archive_for_date(pg_session, target_date=date(2026, 5, 18), archive_root=archive_dir)
         == 0
     )
+
+
+# --- Issue #306: next-day predictions filed under yesterday's start_date ---
+# Muni service date 2026-12-10 (PST, UTC-8): a cutoff of 27 h is 03:00 local
+# on 12/11, i.e. 2026-12-11 11:00:00 UTC.
+
+_D306 = date(2026, 12, 10)
+_CUTOFF_306 = datetime(2026, 12, 11, 11, 0, 0)
+
+
+def _muni_row(snapshot_ts: str, trip_id: str, predicted: str | None, **kwargs) -> dict:
+    """Build an archive row labelled with Muni service date 2026-12-10."""
+    return _row(snapshot_ts, trip_id, 1, predicted, trip_start_date="20261210", **kwargs)
+
+
+def _fold_306(tmp_path, rows, cutoff=_CUTOFF_306):
+    """Fold ``rows`` from one archive file for 2026-12-10, without a database."""
+    from pipelines.replay_archive_to_state import _fold_archive_file
+
+    path = _write_jsonl_zst(tmp_path / "2026-12-11.0.jsonl.zst", rows)
+    folded: dict = {}
+    result = _fold_archive_file(
+        path,
+        tz_name="America/Los_Angeles",
+        target_date=_D306,
+        folded=folded,
+        early_exit=False,
+        cutoff=cutoff,
+    )
+    return folded, result
+
+
+@pytest.mark.smoke
+def test_fold_waiting_prediction_does_not_replace_the_real_record(tmp_path):
+    """A later waiting prediction leaves every folded field of the real one alone."""
+    folded, (rows, max_ts, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_row("2026-12-10 16:00:00", "T306", "2026-12-10 16:05:00", vehicle_id="REAL"),
+            _muni_row(
+                "2026-12-11 14:00:00",
+                "T306",
+                "2026-12-11 16:05:00",
+                vehicle_id="WAITING",
+                schedule_relationship="SKIPPED",
+            ),
+        ],
+    )
+    cur = folded[("T306", 1)]
+    assert cur["vehicle_id"] == "REAL"
+    assert cur["snapshot_ts"] == datetime(2026, 12, 10, 16, 0)
+    assert cur["predicted_arrival_ts"] == datetime(2026, 12, 10, 16, 5)
+    assert cur["last_pred_snapshot_ts"] == datetime(2026, 12, 10, 16, 0)
+    assert cur["schedule_relationship"] == "SCHEDULED"
+    assert (rows, max_ts, skipped) == (1, datetime(2026, 12, 10, 16, 0), 1)
+
+
+@pytest.mark.smoke
+def test_fold_waiting_only_key_yields_no_row(tmp_path):
+    """A (trip, stop) seen only with waiting predictions gets no state row."""
+    folded, result = _fold_306(
+        tmp_path, [_muni_row("2026-12-11 14:00:00", "T_PHANTOM", "2026-12-11 16:05:00")]
+    )
+    assert folded == {}
+    assert result == (0, None, 1)
+
+
+@pytest.mark.smoke
+def test_fold_null_prediction_rows_are_judged_by_snapshot_ts(tmp_path):
+    """With no prediction, the poll time decides."""
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_row("2026-12-11 09:59:00", "T_NULL_REAL", None),  # 01:59 local, hour 25
+            _muni_row("2026-12-11 11:30:00", "T_NULL_WAITING", None),  # 03:30 local, hour 27
+        ],
+    )
+    assert set(folded) == {("T_NULL_REAL", 1)}
+    assert (rows, skipped) == (1, 1)
+
+
+@pytest.mark.smoke
+def test_fold_cutoff_boundary_is_exclusive_of_the_cutoff_instant(tmp_path):
+    """An instant equal to the cutoff is skipped; one second earlier is kept.
+
+    The prediction wins over the snapshot time when both exist.
+    """
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_row("2026-12-11 09:00:00", "T_BEFORE", "2026-12-11 10:59:59"),
+            _muni_row("2026-12-11 09:00:00", "T_AT", "2026-12-11 11:00:00"),
+            _muni_row("2026-12-11 11:05:00", "T_LATE_POLL", "2026-12-11 10:00:00"),
+        ],
+    )
+    assert set(folded) == {("T_BEFORE", 1), ("T_LATE_POLL", 1)}
+    assert (rows, skipped) == (2, 1)
+
+
+@pytest.mark.smoke
+def test_fold_without_a_cutoff_keeps_everything(tmp_path):
+    """An agency without the config key folds next-day predictions as before."""
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_row("2026-12-10 16:00:00", "T306", "2026-12-10 16:05:00", vehicle_id="REAL"),
+            _muni_row("2026-12-11 14:00:00", "T306", "2026-12-11 16:05:00", vehicle_id="LATER"),
+        ],
+        cutoff=None,
+    )
+    assert folded[("T306", 1)]["vehicle_id"] == "LATER"
+    assert (rows, skipped) == (2, 0)
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    "service_date, expected_utc",
+    [
+        (date(2026, 12, 10), datetime(2026, 12, 11, 11, 0)),  # PST
+        (date(2027, 3, 13), datetime(2027, 3, 14, 10, 0)),  # D+1 springs forward
+        (date(2026, 10, 31), datetime(2026, 11, 1, 11, 0)),  # D+1 falls back
+    ],
+)
+def test_service_day_cutoff_is_local_wall_clock(service_date, expected_utc):
+    """27 h means 03:00 local on D+1, including across DST transitions."""
+    from src.timezones import local_wall_clock_as_utc
+
+    assert local_wall_clock_as_utc(service_date, 27, "America/Los_Angeles") == expected_utc
+
+
+def _clear_306(pg_session, trip_ids: list[str]) -> None:
+    """Delete the named trips' state rows (scoped, per PR #144)."""
+    pg_session.execute(
+        TripUpdateState.__table__.delete().where(TripUpdateState.trip_id.in_(trip_ids))
+    )
+    pg_session.commit()
+
+
+@pytest.mark.integration
+def test_replay_sfmta_drops_waiting_predictions_and_reports_them(tmp_path, pg_session, capsys):
+    """End to end for Muni: real record survives, no phantom row, one count line."""
+    from pipelines.replay_archive_to_state import replay_archive_for_date
+
+    archive_dir = tmp_path / "sfmta_raw_snapshots"
+    archive_dir.mkdir()
+    _write_jsonl_zst(
+        archive_dir / "2026-12-10.0.jsonl.zst",
+        [_muni_row("2026-12-10 16:00:00", "T306_E2E", "2026-12-10 16:05:00", vehicle_id="REAL")],
+    )
+    _write_jsonl_zst(
+        archive_dir / "2026-12-11.0.jsonl.zst",
+        [
+            _muni_row("2026-12-11 14:00:00", "T306_E2E", "2026-12-11 16:05:00", vehicle_id="W"),
+            _muni_row("2026-12-11 14:00:00", "T306_GHOST", "2026-12-11 17:00:00"),
+        ],
+    )
+    _clear_306(pg_session, ["T306_E2E", "T306_GHOST"])
+
+    count = replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta")
+    pg_session.commit()
+
+    assert count == 1
+    state = pg_session.query(TripUpdateState).filter_by(trip_id="T306_E2E").one()
+    assert state.vehicle_id == "REAL"
+    assert state.final_snapshot_ts == datetime(2026, 12, 10, 16, 0)
+    assert state.last_predicted_arrival_ts == datetime(2026, 12, 10, 16, 5)
+    assert pg_session.query(TripUpdateState).filter_by(trip_id="T306_GHOST").count() == 0
+    assert "Skipped 2 " in capsys.readouterr().out
+
+
+@pytest.mark.integration
+def test_replay_wmata_has_no_cutoff(tmp_path, pg_session, capsys):
+    """WMATA sets no cutoff: a row past hour 27 is folded and nothing is reported."""
+    from pipelines.replay_archive_to_state import replay_archive_for_date
+
+    archive_dir = tmp_path / "raw_snapshots"
+    archive_dir.mkdir()
+    _write_jsonl_zst(
+        archive_dir / "2026-12-10.0.jsonl.zst",
+        [_muni_row("2026-12-10 16:00:00", "T306_WMATA", "2026-12-11 16:05:00")],
+    )
+    _clear_306(pg_session, ["T306_WMATA"])
+
+    assert replay_archive_for_date(pg_session, _D306, archive_dir) == 1
+    assert pg_session.query(TripUpdateState).filter_by(trip_id="T306_WMATA").count() == 1
+    assert "Skipped" not in capsys.readouterr().out
+
+
+@pytest.mark.integration
+def test_replay_manifest_records_only_kept_rows(tmp_path, pg_session):
+    """Skipped rows leave no trace in the manifest or the ordering guard.
+
+    A file whose matching rows are all skipped is manifested with zero rows
+    and no ``max_snapshot_ts``, and is not re-read. A later file opened
+    after the newest *kept* poll but before the skipped polls folds alone.
+    """
+    from pipelines.replay_archive_to_state import replay_archive_for_date
+    from src.models import TuArchiveReplayedFile
+
+    archive_dir = tmp_path / "sfmta_raw_snapshots"
+    archive_dir.mkdir()
+    kept = archive_dir / "2026-12-10.1.1796918400.jsonl.zst"  # opened 12/10 16:00 UTC
+    _write_jsonl_zst(kept, [_muni_row("2026-12-10 16:00:00", "T306_MAN", "2026-12-10 16:05:00")])
+    waiting = archive_dir / "2026-12-11.1.1796997600.jsonl.zst"  # opened 12/11 14:00 UTC
+    _write_jsonl_zst(waiting, [_muni_row("2026-12-11 14:00:00", "T306_MAN", "2026-12-11 16:05:00")])
+    _clear_306(pg_session, ["T306_MAN"])
+
+    assert replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta") == 1
+    pg_session.commit()
+    manifest = {
+        r.filename: (r.row_count, r.max_snapshot_ts)
+        for r in pg_session.query(TuArchiveReplayedFile).filter_by(target_service_date=_D306)
+    }
+    assert manifest == {
+        kept.name: (1, datetime(2026, 12, 10, 16, 0)),
+        waiting.name: (0, None),
+    }
+    assert replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta") == 0
+
+    # Opened 12/10 20:00 UTC: after the kept poll, before the skipped one.
+    sibling = archive_dir / "2026-12-10.2.1796932800.jsonl.zst"
+    _write_jsonl_zst(sibling, [_muni_row("2026-12-10 20:00:00", "T306_MAN", "2026-12-10 20:05:00")])
+    assert replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta") == 1
+    pg_session.commit()
+    state = pg_session.query(TripUpdateState).filter_by(trip_id="T306_MAN").one()
+    assert state.final_snapshot_ts == datetime(2026, 12, 10, 20, 0)
+
+
+@pytest.mark.integration
+def test_replay_early_exit_judges_polls_before_the_cutoff(tmp_path, pg_session):
+    """Polls whose date-D rows are all skipped still count as in scope.
+
+    Judged on filtered rows, three such polls (each also carrying a D+1
+    trip) would end the read and drop the real date-D row that follows.
+    """
+    from pipelines.replay_archive_to_state import replay_archive_for_date
+
+    archive_dir = tmp_path / "sfmta_raw_snapshots"
+    archive_dir.mkdir()
+    _write_jsonl_zst(
+        archive_dir / "2026-12-10.0.jsonl.zst",
+        [_muni_row("2026-12-10 16:00:00", "T306_FILL", "2026-12-10 16:05:00")],
+    )
+    rows = []
+    for minute in (0, 1, 2):
+        ts = f"2026-12-11 09:0{minute}:00"
+        rows.append(_muni_row(ts, "T306_WAIT", "2026-12-11 16:00:00"))
+        rows.append(_row(ts, "T306_NEXT", 1, trip_start_date="20261211"))
+    rows.append(_muni_row("2026-12-11 09:03:00", "T306_TAIL", "2026-12-11 09:05:00"))
+    _write_jsonl_zst(archive_dir / "2026-12-11.0.jsonl.zst", rows)
+    _clear_306(pg_session, ["T306_FILL", "T306_WAIT", "T306_TAIL"])
+
+    assert replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta") == 2
+    assert pg_session.query(TripUpdateState).filter_by(trip_id="T306_TAIL").count() == 1
+
+
+def _muni_stop(
+    snapshot_ts: str, trip_id: str, stop_sequence: int, predicted: str | None, **kwargs
+) -> dict:
+    """Build a 2026-12-10 Muni archive row at a chosen stop sequence."""
+    return _row(
+        snapshot_ts, trip_id, stop_sequence, predicted, trip_start_date="20261210", **kwargs
+    )
+
+
+@pytest.mark.smoke
+def test_fold_waiting_poll_before_the_cutoff_leaves_the_origin_record_alone(tmp_path):
+    """A 02:15 waiting poll has a null origin; its trip's predictions condemn it."""
+    folded, (rows, max_ts, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-10 13:05:00", "T_WAIT", 1, "2026-12-10 13:10:00", vehicle_id="R"),
+            # 02:15 local on 12/11, for the 05:10 trip of 12/11.
+            _muni_stop(
+                "2026-12-11 10:15:00",
+                "T_WAIT",
+                1,
+                None,
+                vehicle_id="WAITING",
+                schedule_relationship="NO_DATA",
+            )
+            | {"stop_id": "S_OTHER"},
+            _muni_stop("2026-12-11 10:15:00", "T_WAIT", 2, "2026-12-11 13:12:00"),
+            _muni_stop("2026-12-11 10:15:00", "T_WAIT", 3, "2026-12-11 13:14:00"),
+        ],
+    )
+    assert set(folded) == {("T_WAIT", 1)}
+    cur = folded[("T_WAIT", 1)]
+    assert cur["vehicle_id"] == "R"
+    assert cur["stop_id"] == "S1"
+    assert cur["schedule_relationship"] == "SCHEDULED"
+    assert cur["snapshot_ts"] == datetime(2026, 12, 10, 13, 5)
+    assert cur["predicted_arrival_ts"] == datetime(2026, 12, 10, 13, 10)
+    assert (rows, max_ts, skipped) == (1, datetime(2026, 12, 10, 13, 5), 3)
+
+
+@pytest.mark.smoke
+def test_fold_late_running_trip_keeps_its_null_rows(tmp_path):
+    """A trip whose earliest prediction is before the cutoff is still running.
+
+    Its null rows are kept, including one polled after the cutoff; only its
+    predictions at or past the cutoff are dropped.
+    """
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-11 10:16:00", "T_LATE", 1, None),  # 02:16 local
+            _muni_stop("2026-12-11 10:16:00", "T_LATE", 2, "2026-12-11 10:20:00"),
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 3, None),  # 03:01 local
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 4, "2026-12-11 10:59:00"),
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 5, "2026-12-11 11:03:00"),
+        ],
+    )
+    assert set(folded) == {("T_LATE", seq) for seq in (1, 2, 3, 4)}
+    assert (rows, skipped) == (4, 1)
+
+
+@pytest.mark.smoke
+def test_fold_all_null_trip_uses_the_snapshot_rule(tmp_path):
+    """Predictions of another trip, or of an earlier poll, do not carry over."""
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-11 09:00:00", "T_NULLS", 2, "2026-12-11 13:00:00"),
+            _muni_stop("2026-12-11 10:15:00", "T_NULLS", 1, None),
+            _muni_stop("2026-12-11 10:15:00", "T_OTHER", 1, "2026-12-11 13:00:00"),
+            _muni_stop("2026-12-11 11:30:00", "T_NULLS", 3, None),
+            _muni_stop("2026-12-11 11:30:00", "T_OTHER", 2, "2026-12-11 10:00:00"),
+        ],
+    )
+    assert set(folded) == {("T_NULLS", 1), ("T_OTHER", 2)}
+    assert (rows, skipped) == (2, 3)

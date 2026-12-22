@@ -212,6 +212,30 @@ def parse_id_epochs(raw, source: str = "<config>") -> tuple[date, ...]:
     return tuple(sorted(set(epochs)))
 
 
+def parse_trip_update_service_day_end_hour(raw, source: str = "<config>") -> int | None:
+    """Validate the optional ``trip_update_service_day_end_hour`` value (None = no cutoff).
+
+    The value is a number of wall-clock hours counted from local midnight
+    of a service date D (27 = 03:00 on D+1); the archive replay drops
+    rows filed under D that belong at or after it (issue #306; see
+    ``pipelines/replay_archive_to_state.py``). It must be an
+    integer of at least 24, so a typo can never cut into the calendar day
+    itself. Raises ValueError otherwise.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(
+            f"trip_update_service_day_end_hour in {source} must be an integer, got {raw!r} "
+            f"({type(raw).__name__})"
+        )
+    if raw < 24:
+        raise ValueError(
+            f"trip_update_service_day_end_hour in {source} must be 24 or more, got {raw}"
+        )
+    return raw
+
+
 @dataclass(frozen=True)
 class AgencyConfig:
     """Immutable snapshot of one agency's collection parameters."""
@@ -245,6 +269,9 @@ class AgencyConfig:
     # Service dates (agency-local, ascending) from which the real-time feeds use
     # renumbered ids (issue #292); empty = never renumbered.
     id_epochs: tuple[date, ...] = ()
+    # Wall-clock hours after a service date's local midnight at which the archive
+    # replay stops accepting rows filed under it (issue #306); None = never.
+    trip_update_service_day_end_hour: int | None = None
 
 
 def load_agency_config(name: str) -> AgencyConfig:
@@ -289,6 +316,9 @@ def load_agency_config(name: str) -> AgencyConfig:
         retention=parse_retention(raw.get("retention"), str(path)),
         completeness=parse_completeness(raw.get("completeness"), str(path)),
         id_epochs=parse_id_epochs(raw.get("id_epochs"), str(path)),
+        trip_update_service_day_end_hour=parse_trip_update_service_day_end_hour(
+            raw.get("trip_update_service_day_end_hour"), str(path)
+        ),
     )
 
 
