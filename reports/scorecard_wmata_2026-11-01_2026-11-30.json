@@ -6,43 +6,44 @@
     "end": "2026-11-30",
     "n_days": 30
   },
-  "generated_at_utc": "2026-12-02T20:30:04",
+  "generated_at_utc": "2026-12-22T00:08:40",
   "generator": "scripts/generate_scorecard.py",
   "provenance": {
-    "git_commit": "37014f6b2a8437a7c24623aa96c797ea54ac2118",
+    "git_commit": "440334f3e1d5e70f8339c6844abb93f96c837cdb",
     "git_dirty_paths": [],
     "source_sha256": {
       "api/__init__.py": "e2580af7cfcec064492588a87e83020869db0d4d5c828664c812c58ed6ba0546",
-      "api/aggregations.py": "5e64f2df02ac719a76be31fb4622dc07b981552a5f4638dc28d0758f28dc1c26",
-      "config/agencies/sfmta.yaml": "334c8e6b4f8eeaa1483b5ecdf312771d7a4c5599b5931a43197ae65bf83eff30",
-      "config/agencies/wmata.yaml": "c1d35cc3b7af76275a58655c36ce95a1eebf9f9ad9d2848bb780ccbe580235a3",
+      "api/aggregations.py": "132f3f0de6dfaa4e096eeb9eda2878e83de030932be8c84800936e908e2dbb95",
+      "config/agencies/sfmta.yaml": "e0eea5e33be40a13aea57bf34d7fc5dce98320315fc65852e709d003625d516b",
+      "config/agencies/wmata.yaml": "035546cf30242850ee7f90b08c428443f946457ec94d48caededd82417d22fed",
       "config/frequent_routes.yaml": "01d0952f2674a6bf9efd50d0674cce5b38621c262bdc090e45a0a865349ca691",
       "config/scorecard_annotations.yaml": "60885232811b1af491811e930c53c73542b28500ab532ac536f0417bfd885d4c",
-      "scripts/generate_scorecard.py": "c9519636399b3647007d5ed8da07234a5c2ef81cb1b1971babce5e3275926f30",
+      "scripts/generate_scorecard.py": "d638a43a24b7ee5d084a34451f4f8ac1b6b9e9d5540325912182a488d6e35de9",
       "src/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "src/agency_config.py": "95073452cc613b0e4e60eb153d8d9e82ec96ed5740b5e598bb3b58daa0cc268b",
+      "src/agency_config.py": "a3036c34d02d3f90fcb46505a82b600df40b4ebb2d82cbe1349886fc316d83d8",
       "src/analytics.py": "2d8d32f9a11606cb25cc7f425f116bdced69db7ce1b3e0429af83c437ae74a20",
-      "src/bunching.py": "0f59654c0142c4085ab59994983ba6d96e743089569a47ea75dd6842f7187bc2",
-      "src/data_completeness.py": "c4f6839c666d36e54b326e7d3ac77c27ca7fc63555457da365926ea877578d21",
+      "src/bunching.py": "f2d11c98b7762fc42c96634308fe7452207c42323ea30bfbc07f11aafa4e7be4",
+      "src/data_completeness.py": "0b3b7613f940bac15fa87091ebb895f0b97aaae478ab87b3883f31073a7a2270",
       "src/database.py": "56346925bfcb28bbf718c9a6cb7be0ff089559cf2b2cff9f241395daaf58f539",
       "src/diagnosis_hash.py": "0a97faeef982509cce5601c12d2b921e5d5c5c2141a4416475ab0f5fee8d88d1",
       "src/ewt.py": "87431f0fb24827a69877fbcfc1a7a08dce971233b9883dd74201459af2f00bbb",
       "src/excess_trip_time.py": "dd0f8e746a140881187f7fc23c60d6ac9fbb522a9510d03e05b92a996690e3de",
       "src/frequent_routes.py": "48e4fc8d158fc1e151b4dd5a5028d9e04337ea9e983ece15eaddac2abbc0db2c",
       "src/gtfs_calendar.py": "0c2b836999863586a10c9ac7f4a9092b58e51fd10dc34e39d2c17ca363f65630",
-      "src/gtfs_versioning.py": "977a5fd56387d0c7e92d5aeb25efed4bafdb2023a44e7e6434f70109d8ba5e5f",
-      "src/models.py": "72c65c9e4183d960301ee5c6047739faf0157e0b9105274bae8649727e777b31",
+      "src/gtfs_versioning.py": "9e9633f7bcf683c720da0025967722b4ea8728797470a4a8bb82dcb70ad44080",
+      "src/id_epochs.py": "122a41e4163c4c5615cabb2141e23dfb87852636edb15a4256601891ecb33fa2",
+      "src/models.py": "b369878eb4a03a53c2d725a2e6a675e8a860af082ba25d4d44aa491b74bc8380",
       "src/otp_constants.py": "4e13e84cc670015df4fb09cd54930ea5a287e963924660e7f05e4e65e2291424",
       "src/otp_metrics.py": "62ea77456abc3cd959e1a23651d12cc1957e91dd65f62839c8226a3c72c2d075",
       "src/route_targets.py": "eb98f9ac64b30c635f23d74de7a8edae4ee0a0c7f937ee6b893c9deb337c48d9",
-      "src/scorecard.py": "3b78fcdfbff5825d33f53e54d358e1b54bf50e58645f4d7f769288084161a1ba",
+      "src/scorecard.py": "eb06595ea70ab966622f4145884af7416d00413e131d22228efe98f91a419f3a",
       "src/service_delivered.py": "8710a5a1e2be3c84746fa272a590e143f9b369e7ad2ecb7e04e2c7c25cd286f6",
       "src/service_profile.py": "c14eee937468259dc0b60516106cb1030bb6e9d22a94c594088f4b39dbfe1fe4",
       "src/shape_simplify.py": "22bd7d7bdbb447e7daa9c6c415c6e84c04dee4ed4cbfcbacdc18e4bccd84a887",
       "src/time_periods.py": "20be4ebc7ceef4f734d161411042541894126f1c34dc5f0087d3f2ab27f6cc31",
       "src/timezones.py": "92c0168fda1794d546c938386a9b78471ddf765a415daefb4d2613cd682ef610"
     },
-    "source_digest": "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373"
+    "source_digest": "5d1b991c260448d3d496f9feeb5c397f7cf140dc7c535902117b71fcebd6d757"
   },
   "subject": "wmata",
   "peers": [
@@ -112,7 +113,9 @@
         "feed_gap_max_minutes": 90,
         "service_start_hour": 5,
         "service_end_hour": 24,
-        "gap_rule_since": "2026-11-26"
+        "gap_rule_since": "2026-11-26",
+        "post_midnight_filed_next_day": false,
+        "next_day_rule_since": "2026-12-21"
       },
       "n_days": 30,
       "n_days_complete": 30,
@@ -1297,7 +1300,7 @@
               {
                 "route_id": "F62",
                 "route_name": "F62",
-                "route_long_name": "Rosslyn-Arlington Blvd-Dunn Lori",
+                "route_long_name": "Rosslyn-Arlington Blvd-Dunn Loring",
                 "in_current_gtfs": true,
                 "value": 78.75,
                 "median_day": 79.3,
@@ -1353,7 +1356,7 @@
               {
                 "route_id": "A29",
                 "route_name": "A29",
-                "route_long_name": "Metro Ctr-Alexandria W",
+                "route_long_name": "Metro Center-Alexandria W",
                 "in_current_gtfs": true,
                 "value": 58.53,
                 "median_day": 60.0,
@@ -1425,13 +1428,15 @@
         "feed_gap_max_minutes": 90,
         "service_start_hour": 5,
         "service_end_hour": 24,
-        "gap_rule_since": "2026-11-26"
+        "gap_rule_since": "2026-11-26",
+        "post_midnight_filed_next_day": true,
+        "next_day_rule_since": "2026-12-21"
       },
       "n_days": 30,
       "n_days_complete": 30,
       "metrics": {
         "otp": {
-          "mean": 65.21141778206649,
+          "mean": 65.21157414169122,
           "median": 66.16286747361738,
           "min": {
             "value": 56.25139789756207,
@@ -1459,11 +1464,11 @@
           ]
         },
         "service_delivered": {
-          "mean": 0.9360637452997477,
+          "mean": 0.9373785171481621,
           "median": 0.9389369331364691,
           "min": {
-            "value": 0.8956971103142797,
-            "date": "2026-11-30"
+            "value": 0.8980172959291288,
+            "date": "2026-11-13"
           },
           "max": {
             "value": 0.9587639738451803,
@@ -1475,19 +1480,19 @@
           "excluded": [],
           "flagged_days": [
             {
-              "date": "2026-11-13",
-              "value": 0.8980172959291288,
+              "date": "2026-11-01",
+              "value": 0.9028113471568503,
               "issue": null
             },
             {
-              "date": "2026-11-30",
-              "value": 0.8956971103142797,
+              "date": "2026-11-13",
+              "value": 0.8980172959291288,
               "issue": null
             }
           ]
         },
         "ewt": {
-          "mean": 83.27361263905897,
+          "mean": 83.38842615110431,
           "median": 79.81514541634101,
           "min": {
             "value": 53.051513559582816,
@@ -1527,7 +1532,7 @@
           "flagged_days": []
         },
         "bunching": {
-          "mean": 0.05273657202351957,
+          "mean": 0.05270970656934615,
           "median": 0.053619433377295134,
           "min": {
             "value": 0.029348112307034,
@@ -1552,64 +1557,64 @@
       },
       "robustness": {
         "otp": {
-          "mean": 65.21141778206649,
+          "mean": 65.21157414169122,
           "median_day": 66.16286747361738,
           "flagged_dates": [
             "2026-11-26",
             "2026-11-27"
           ],
-          "mean_excluding_flagged": 65.74436307911026,
+          "mean_excluding_flagged": 65.74453060727959,
           "routes_under_investigation": [
             "8BX",
             "TBUS"
           ],
-          "mean_excluding_routes": 65.31973680722064,
+          "mean_excluding_routes": 65.31978573026754,
           "moved": false,
           "issues": []
         },
         "service_delivered": {
-          "mean": 0.9360637452997477,
+          "mean": 0.9373785171481621,
           "median_day": 0.9389369331364691,
           "flagged_dates": [
-            "2026-11-13",
-            "2026-11-30"
+            "2026-11-01",
+            "2026-11-13"
           ],
-          "mean_excluding_flagged": 0.9388642125981793,
+          "mean_excluding_flagged": 0.9400188168342459,
           "routes_under_investigation": [
             "8BX",
             "TBUS"
           ],
-          "mean_excluding_routes": 0.9359574273397852,
+          "mean_excluding_routes": 0.9372791689287022,
           "moved": false,
           "issues": []
         },
         "ewt": {
-          "mean": 83.27361263905897,
+          "mean": 83.38842615110431,
           "median_day": 79.81514541634101,
           "flagged_dates": [
             "2026-11-13"
           ],
-          "mean_excluding_flagged": 81.55482402249912,
+          "mean_excluding_flagged": 81.6735966211667,
           "routes_under_investigation": [
             "8BX",
             "TBUS"
           ],
-          "mean_excluding_routes": 82.20533333333333,
+          "mean_excluding_routes": 82.32066666666667,
           "moved": false,
           "issues": []
         },
         "bunching": {
-          "mean": 0.05273657202351957,
+          "mean": 0.05270970656934615,
           "median_day": 0.053619433377295134,
           "flagged_dates": [
             "2026-11-26"
           ],
-          "mean_excluding_flagged": 0.05338824295494405,
+          "mean_excluding_flagged": 0.05336045110579913,
           "routes_under_investigation": [
             "8BX",
             "TBUS"
           ],
-          "mean_excluding_routes": 0.05252333333333333,
+          "mean_excluding_routes": 0.05249333333333333,
           "moved": false,
           "issues": []
         }
@@ -1617,17 +1622,17 @@
       "day_types": {
         "weekday": {
           "otp": {
-            "mean": 65.09298110209018,
+            "mean": 65.09320447298262,
             "n_days_included": 21,
             "n_days": 21
           },
           "service_delivered": {
-            "mean": 0.9357703978897601,
+            "mean": 0.9376486433874951,
             "n_days_included": 21,
             "n_days": 21
           },
           "ewt": {
-            "mean": 88.72017792655092,
+            "mean": 88.88419722947282,
             "n_days_included": 21,
             "n_days": 21
           },
@@ -1637,7 +1642,7 @@
             "n_days": 21
           },
           "bunching": {
-            "mean": 0.05950794643931663,
+            "mean": 0.05946956721906888,
             "n_days_included": 21,
             "n_days": 21
           },
@@ -1646,15 +1651,15 @@
           ],
           "excluding_holiday_type": {
             "otp": {
-              "mean": 65.53506026231659,
+              "mean": 65.53529480175365,
               "n_days_included": 20
             },
             "service_delivered": {
-              "mean": 0.9359045481111785,
+              "mean": 0.9378767058838002,
               "n_days_included": 20
             },
             "ewt": {
-              "mean": 90.0973841954805,
+              "mean": 90.26960446354852,
               "n_days_included": 20
             },
             "swt": {
@@ -1662,7 +1667,7 @@
               "n_days_included": 20
             },
             "bunching": {
-              "mean": 0.06079143801067197,
+              "mean": 0.06075113982941183,
               "n_days_included": 20
             }
           }
@@ -2051,18 +2056,18 @@
           "day_type": "weekday",
           "data_quality": "complete",
           "coverage_pct": 0.6555555555555556,
-          "otp": 67.25237159217161,
-          "service_delivered": 0.8956971103142797,
-          "ewt": 69.76267996837026,
+          "otp": 67.25706238091294,
+          "service_delivered": 0.9351402657667158,
+          "ewt": 73.20708532973038,
           "swt": 329.44949801258326,
-          "bunching": 0.05727057469738211
+          "bunching": 0.0564646110721794
         }
       ],
       "pooled_crosscheck": {
         "pooled": {
-          "otp": 65.3232213150388,
-          "service_delivered": 0.9360456443914081,
-          "ewt": 84.58,
+          "otp": 65.32551277780422,
+          "service_delivered": 0.9374403341288783,
+          "ewt": 84.69,
           "swt": 330.74,
           "bunching": 0.0535
         },
@@ -2305,7 +2310,7 @@
         "means_by_method": {
           "capped": {
             "n_days": 30,
-            "mean": 83.27361263905897
+            "mean": 83.38842615110431
           },
           "old": {
             "n_days": 0,
@@ -2319,7 +2324,7 @@
       },
       "aggregates_computed_at_utc": {
         "min": "2026-11-26T14:42:19",
-        "max": "2026-12-02T07:43:54"
+        "max": "2026-12-06T22:05:17"
       }
     }
   },
@@ -2327,30 +2332,30 @@
     "sfmta": {
       "otp": {
         "differences": {
-          "mean": 2.6705415341979233,
+          "mean": 2.670385174573198,
           "median_day": 2.1824128565731087,
-          "excluding_flagged": 2.660589406695493,
-          "excluding_routes": 2.6393864801297013
+          "excluding_flagged": 2.660421878526165,
+          "excluding_routes": 2.639337557082797
         },
         "direction_robust": true,
         "method_comparable": true
       },
       "service_delivered": {
         "differences": {
-          "mean": 0.012365093137579497,
+          "mean": 0.011050321289165055,
           "median_day": 0.010780949253311856,
-          "excluding_flagged": 0.011401272904336568,
-          "excluding_routes": 0.012399710958786891
+          "excluding_flagged": 0.010246668668269954,
+          "excluding_routes": 0.011077969369869822
         },
         "direction_robust": true,
         "method_comparable": true
       },
       "ewt": {
         "differences": {
-          "mean": 51.0048529332889,
+          "mean": 50.89003942124356,
           "median_day": 57.325396118091106,
-          "excluding_flagged": 50.45467924859754,
-          "excluding_routes": 52.06200000000001
+          "excluding_flagged": 50.33590664992997,
+          "excluding_routes": 51.94666666666667
         },
         "direction_robust": true,
         "method_comparable": true,
@@ -2364,15 +2369,15 @@
         },
         "ewt_share_of_swt": {
           "subject": 0.30408892667997295,
-          "peer": 0.25155244676183086
+          "peer": 0.25189927475404866
         }
       },
       "bunching": {
         "differences": {
-          "mean": -0.018160810441425812,
+          "mean": -0.01813394498725239,
           "median_day": -0.01919886405383811,
-          "excluding_flagged": -0.01881248137285029,
-          "excluding_routes": -0.018006666666666664
+          "excluding_flagged": -0.01878468952370537,
+          "excluding_routes": -0.01797666666666666
         },
         "direction_robust": true,
         "method_comparable": true
@@ -2383,8 +2388,36 @@
     "Different networks. WMATA's GTFS feed is bus-only. SFMTA's feed also carries Muni Metro light rail and cable car. OTP and service delivered pool every route in each feed (so Muni's include rail and cable car); EWT, SWT and bunching are restricted to bus routes (GTFS route_type 3) for both agencies.",
     "One OTP window for both. Both agencies are measured on the same -2/+7 minute window at every observed stop. Neither agency publishes OTP this way (WMATA's scorecard uses timepoints; SFMTA publishes against its own standard), so these figures do not match either agency's official reporting.",
     "Frequent-service scope differs. WMATA's per-route EWT gate uses WMATA's published frequent-route list (15 min for high-frequency and undesignated routes, 20 min for medium-frequency). SFMTA has no equivalent list, so every Muni route uses the 15-minute per-cell-hour gate. System EWT and SWT pool only cell-hours that pass the gate.",
-    "Feed semantics differ. Muni real-time data comes through the 511.org regional aggregator, which has a known duplicate stop_sequence artifact affecting per-stop matching; treat Muni figures as approximate rather than exact. Polling cadence and completeness thresholds differ by agency (WMATA Metrobus: trip updates every 30 s, vehicle positions every 60 s, 'complete' at ingest coverage >= 0.800, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Eastern; SFMTA (Muni): trip updates every 120 s, vehicle positions every 180 s, 'complete' at ingest coverage >= 0.533, i.e. 0.80 x the 0.667 ceiling its polling cadence allows, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Pacific).",
+    "Feed semantics differ. Muni real-time data comes through the 511.org regional aggregator, which has a known duplicate stop_sequence artifact affecting per-stop matching; treat Muni figures as approximate rather than exact. Polling cadence and completeness thresholds differ by agency (WMATA Metrobus: trip updates every 30 s, vehicle positions every 60 s, 'complete' at ingest coverage >= 0.800, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Eastern; SFMTA (Muni): trip updates every 120 s, vehicle positions every 180 s, 'complete' at ingest coverage >= 0.533, i.e. 0.80 x the 0.667 ceiling its polling cadence allows, and neither the trip-update nor the vehicle-position feed silent for more than 90 minutes between 05:00-24:00 Pacific; and, because its feed files trips after midnight under the next day, the next day has also been derived).",
     "No ridership weighting. Neither dataset carries passenger counts; system figures weight observations (stops, trips, headways) within a day and days equally across the period, not riders.",
     "Service dates are agency-local (Eastern for WMATA, Pacific for SFMTA)."
-  ]
+  ],
+  "revision": {
+    "previous_generated_at_utc": "2026-12-02T20:30:04",
+    "previous_git_commit": "37014f6b2a8437a7c24623aa96c797ea54ac2118",
+    "previous_source_digest": "b308f9b707514d5fb6e5fbb2d5ba4701ae6b0e0128a5d013a1a94e5e53fe3373",
+    "reason": "Muni's November 30 figures were calculated before that day's after-midnight trips had been processed; its service delivered was shown as 89.6% and is 93.5%.",
+    "moved": [
+      {
+        "change": "changed",
+        "agency": "sfmta",
+        "agency_name": "SFMTA (Muni)",
+        "metric": "service_delivered",
+        "statistic": "mean",
+        "previous": 0.9360637452997477,
+        "new": 0.9373785171481621
+      },
+      {
+        "change": "changed",
+        "agency": "sfmta",
+        "agency_name": "SFMTA (Muni)",
+        "metric": "service_delivered",
+        "statistic": "min",
+        "previous": 0.8956971103142797,
+        "new": 0.8980172959291288,
+        "previous_date": "2026-11-30",
+        "new_date": "2026-11-13"
+      }
+    ]
+  }
 }
