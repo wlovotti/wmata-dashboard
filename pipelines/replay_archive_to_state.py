@@ -17,7 +17,8 @@ the 2026-05-19 rows the running collector is writing.
 
 An agency whose feed files the next day's predictions under the previous
 ``start_date`` (SFMTA) sets ``trip_update_service_day_end_hour``; rows
-labelled D at or after that hour are dropped (issue #306).
+labelled D that belong at or after that hour are dropped (issue #306; the
+rule is in ``_fold_archive_file``).
 
 Multi-agency (NOTES-96): pass ``--agency`` (matching a
 ``config/agencies/<agency>.yaml``) to replay a non-WMATA archive with the
@@ -196,11 +197,22 @@ def _fold_archive_file(
     advances the streak.
 
     ``cutoff`` (naive UTC, ``None`` = keep everything): a ``target_date``
-    row whose instant — ``predicted_arrival_ts``, or ``snapshot_ts`` when
-    the prediction is null — is at or after it is skipped entirely (issue
-    #306: it describes a vehicle waiting for the next day's trip). The
-    early exit above judges polls before this filter, so the filter can
-    never end reading early.
+    row whose instant is at or after it is skipped entirely (issue #306:
+    it describes a vehicle waiting for the next day's trip). The instant
+    is:
+
+    - the row's ``predicted_arrival_ts``, when it has one;
+    - otherwise the EARLIEST prediction among the same trip's
+      ``target_date`` rows in the same poll. A waiting trip's origin stop
+      is null, and it can be polled before the cutoff, so its own poll
+      time does not give it away. Conversely a late-running trip whose
+      earliest prediction is before the cutoff is still under way, and
+      keeps its null rows even when polled after the cutoff;
+    - otherwise (no prediction for the trip in that poll),
+      ``snapshot_ts``.
+
+    The early exit above judges polls before this filter, so the filter
+    can never end reading early.
 
     Mutates ``folded`` in place (so multiple files, primary and
     supplement, accumulate into one shared fold) and returns
@@ -236,16 +248,27 @@ def _fold_archive_file(
                 if consecutive_past_target_polls >= _SUPPLEMENT_EARLY_EXIT_STREAK:
                     break
 
-        for row in deduped:
-            service_date = row["service_date"]
-            if service_date != target_date:
-                continue
+        in_scope = [
+            (row, _parse_dt(row.get("predicted_arrival_ts")))
+            for row in deduped
+            if row["service_date"] == target_date
+        ]
+        # Earliest prediction per trip in this poll, which judges its null rows.
+        earliest: dict[str, datetime] = {}
+        if cutoff is not None:
+            for row, predicted in in_scope:
+                if predicted is not None:
+                    trip_id = row["trip_id"]
+                    if trip_id not in earliest or predicted < earliest[trip_id]:
+                        earliest[trip_id] = predicted
 
+        for row, predicted_arrival_ts in in_scope:
             snapshot_ts = row["snapshot_ts"]
-            predicted_arrival_ts = _parse_dt(row.get("predicted_arrival_ts"))
-            if cutoff is not None and (predicted_arrival_ts or snapshot_ts) >= cutoff:
-                skipped += 1
-                continue
+            if cutoff is not None:
+                instant = predicted_arrival_ts or earliest.get(row["trip_id"], snapshot_ts)
+                if instant >= cutoff:
+                    skipped += 1
+                    continue
             vehicle_id = row.get("vehicle_id")
             key = (row["trip_id"], row["stop_sequence"])
             cur = folded.get(key)
@@ -422,9 +445,11 @@ def replay_archive_for_date(
 
     **Service-day end (issue #306):** when the agency config sets
     ``trip_update_service_day_end_hour``, rows labelled ``target_date``
-    at or after that wall-clock hour are dropped, not refiled: the next
-    day's real rows arrive under their own ``start_date``. The number
-    dropped is printed when non-zero. Rows already in the database are
+    that belong at or after that wall-clock hour (by their own prediction,
+    else their trip's earliest one in the poll, else the poll time; see
+    ``_fold_archive_file``) are dropped, not refiled: the next day's real
+    rows arrive under their own ``start_date``. The number dropped is
+    printed when non-zero. Rows already in the database are
     left as they are.
 
     **File manifest (replay manifest, PR #245):** every file folded for ``target_date``
@@ -690,8 +715,8 @@ def replay_archive_for_date(
 
     if total_dropped:
         print(
-            f"Skipped {total_dropped} snapshot rows filed under {target_date} at or after "
-            f"hour {end_hour} of that service day (next-day predictions, issue #306)."
+            f"Skipped {total_dropped} snapshot rows filed under {target_date} that belong "
+            f"at or after hour {end_hour} of that service day (next-day trips, issue #306)."
         )
     print(f"Replayed {total} snapshot rows for {target_date} ({len(rows_out)} state rows).")
     return total

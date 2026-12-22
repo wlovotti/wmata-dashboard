@@ -1398,11 +1398,17 @@ about 326k and 0.95). Consequences:
 
 **Muni next-day predictions under yesterday's date (issue #306).** A
 vehicle waiting to start its D+1 morning trip still carries `start_date`
-D until about the scheduled start. The replay drops rows labelled D whose
-predicted arrival (poll time when null) is at or after
-`trip_update_service_day_end_hour` wall-clock hours from D's local
-midnight (`sfmta.yaml`: 27, i.e. 03:00 on D+1; unset for WMATA) and
-prints how many. Rows stored before this are not repaired: a re-derive
+D until about the scheduled start. The replay drops rows labelled D that
+belong at or after `trip_update_service_day_end_hour` wall-clock hours
+from D's local midnight (`sfmta.yaml`: 27, i.e. 03:00 on D+1; unset for
+WMATA) and prints how many. A row is placed by its own predicted arrival;
+when that is null, by the earliest predicted arrival of the same trip in
+the same poll (a waiting trip's origin stop is null, and waiting can start
+before 03:00); when the trip has no prediction in that poll, by the poll
+time. So a late-running D trip keeps its null rows while its earliest
+prediction is before the cutoff. A waiting trip with no prediction at any
+stop, polled before the cutoff, is still kept. Rows stored before this are
+not repaired: a re-derive
 does not remove phantom runs, and they age out of the local DB under
 Muni's 35-day retention once the owner applies it.
 

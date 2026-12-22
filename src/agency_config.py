@@ -217,7 +217,8 @@ def parse_trip_update_service_day_end_hour(raw, source: str = "<config>") -> int
 
     The value is a number of wall-clock hours counted from local midnight
     of a service date D (27 = 03:00 on D+1); the archive replay drops
-    predictions filed under D at or after it (issue #306). It must be an
+    rows filed under D that belong at or after it (issue #306; see
+    ``pipelines/replay_archive_to_state.py``). It must be an
     integer of at least 24, so a typo can never cut into the calendar day
     itself. Raises ValueError otherwise.
     """
@@ -269,7 +270,7 @@ class AgencyConfig:
     # renumbered ids (issue #292); empty = never renumbered.
     id_epochs: tuple[date, ...] = ()
     # Wall-clock hours after a service date's local midnight at which the archive
-    # replay stops accepting predictions filed under it (issue #306); None = never.
+    # replay stops accepting rows filed under it (issue #306); None = never.
     trip_update_service_day_end_hour: int | None = None
 
 

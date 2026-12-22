@@ -1501,3 +1501,81 @@ def test_replay_early_exit_judges_polls_before_the_cutoff(tmp_path, pg_session):
 
     assert replay_archive_for_date(pg_session, _D306, archive_dir, agency="sfmta") == 2
     assert pg_session.query(TripUpdateState).filter_by(trip_id="T306_TAIL").count() == 1
+
+
+def _muni_stop(
+    snapshot_ts: str, trip_id: str, stop_sequence: int, predicted: str | None, **kwargs
+) -> dict:
+    """Build a 2026-12-10 Muni archive row at a chosen stop sequence."""
+    return _row(
+        snapshot_ts, trip_id, stop_sequence, predicted, trip_start_date="20261210", **kwargs
+    )
+
+
+@pytest.mark.smoke
+def test_fold_waiting_poll_before_the_cutoff_leaves_the_origin_record_alone(tmp_path):
+    """A 02:15 waiting poll has a null origin; its trip's predictions condemn it."""
+    folded, (rows, max_ts, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-10 13:05:00", "T_WAIT", 1, "2026-12-10 13:10:00", vehicle_id="R"),
+            # 02:15 local on 12/11, for the 05:10 trip of 12/11.
+            _muni_stop(
+                "2026-12-11 10:15:00",
+                "T_WAIT",
+                1,
+                None,
+                vehicle_id="WAITING",
+                schedule_relationship="NO_DATA",
+            )
+            | {"stop_id": "S_OTHER"},
+            _muni_stop("2026-12-11 10:15:00", "T_WAIT", 2, "2026-12-11 13:12:00"),
+            _muni_stop("2026-12-11 10:15:00", "T_WAIT", 3, "2026-12-11 13:14:00"),
+        ],
+    )
+    assert set(folded) == {("T_WAIT", 1)}
+    cur = folded[("T_WAIT", 1)]
+    assert cur["vehicle_id"] == "R"
+    assert cur["stop_id"] == "S1"
+    assert cur["schedule_relationship"] == "SCHEDULED"
+    assert cur["snapshot_ts"] == datetime(2026, 12, 10, 13, 5)
+    assert cur["predicted_arrival_ts"] == datetime(2026, 12, 10, 13, 10)
+    assert (rows, max_ts, skipped) == (1, datetime(2026, 12, 10, 13, 5), 3)
+
+
+@pytest.mark.smoke
+def test_fold_late_running_trip_keeps_its_null_rows(tmp_path):
+    """A trip whose earliest prediction is before the cutoff is still running.
+
+    Its null rows are kept, including one polled after the cutoff; only its
+    predictions at or past the cutoff are dropped.
+    """
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-11 10:16:00", "T_LATE", 1, None),  # 02:16 local
+            _muni_stop("2026-12-11 10:16:00", "T_LATE", 2, "2026-12-11 10:20:00"),
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 3, None),  # 03:01 local
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 4, "2026-12-11 10:59:00"),
+            _muni_stop("2026-12-11 11:01:00", "T_LATE", 5, "2026-12-11 11:03:00"),
+        ],
+    )
+    assert set(folded) == {("T_LATE", seq) for seq in (1, 2, 3, 4)}
+    assert (rows, skipped) == (4, 1)
+
+
+@pytest.mark.smoke
+def test_fold_all_null_trip_uses_the_snapshot_rule(tmp_path):
+    """Predictions of another trip, or of an earlier poll, do not carry over."""
+    folded, (rows, _, skipped) = _fold_306(
+        tmp_path,
+        [
+            _muni_stop("2026-12-11 09:00:00", "T_NULLS", 2, "2026-12-11 13:00:00"),
+            _muni_stop("2026-12-11 10:15:00", "T_NULLS", 1, None),
+            _muni_stop("2026-12-11 10:15:00", "T_OTHER", 1, "2026-12-11 13:00:00"),
+            _muni_stop("2026-12-11 11:30:00", "T_NULLS", 3, None),
+            _muni_stop("2026-12-11 11:30:00", "T_OTHER", 2, "2026-12-11 10:00:00"),
+        ],
+    )
+    assert set(folded) == {("T_NULLS", 1), ("T_OTHER", 2)}
+    assert (rows, skipped) == (2, 3)
