@@ -123,13 +123,9 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
       : null,
   )
 
-  // For OTP and service-delivered, a positive delta is good (improving). For
-  // EWT and bunching, a positive delta is bad (worse waits / more bunching).
-  // DeltaIndicator's color logic is good=green/bad=red on positive — flip
-  // the sign passed to the indicator for inverted-direction metrics so the
-  // colors track the operational reading, not the raw arithmetic. (The
-  // displayed magnitude and arrow direction still match the underlying
-  // delta — only the color reverses.)
+  // Arrow and sign always follow the raw change. EWT and bunching pass
+  // `lowerIsBetter` so only the color flips; never negate the delta, which
+  // would also flip the arrow and sign the reader sees.
   const otpDeltaTitle = (d) =>
     `Last ${days} days mean ${d.currentMean.toFixed(1)}% vs prior ${days}-day mean ${d.priorMean.toFixed(1)}%`
   const ewtDeltaTitle = (d) =>
@@ -225,8 +221,9 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
             <span className="route-trend-label">Excess Wait Time</span>
             {ewtDelta && (
               <DeltaIndicator
-                delta={-ewtDelta.delta}
-                format={(d) => `${Math.abs(d).toFixed(0)}s`}
+                delta={ewtDelta.delta}
+                format={(d) => `${d.toFixed(0)}s`}
+                lowerIsBetter
                 title={ewtDeltaTitle(ewtDelta)}
               />
             )}
@@ -256,8 +253,9 @@ function SystemTrend({ trendData, loading, error, days = 30 }) {
             <span className="route-trend-label">Bunching Rate</span>
             {bunDelta && (
               <DeltaIndicator
-                delta={-bunDelta.delta}
-                format={(d) => `${Math.abs(d).toFixed(2)} pp`}
+                delta={bunDelta.delta}
+                format={(d) => `${d.toFixed(2)} pp`}
+                lowerIsBetter
                 title={bunDeltaTitle(bunDelta)}
               />
             )}

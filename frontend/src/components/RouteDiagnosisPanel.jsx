@@ -527,21 +527,9 @@ function NarrativeSection({ routeId, period, agency }) {
     )
   }
 
-  if (notFound) {
-    return (
-      <div className="mt-6">
-        <h3 className="diagnosis-section-heading">Narrative</h3>
-        <p className="panel-note-xs">
-          No narrative generated yet for this route and period.
-          Run:{' '}
-          <code className="narrative-code">
-            scripts/generate_route_diagnosis.py --route {routeId}
-            {period && period !== 'all' ? ` --period ${period}` : ''}
-          </code>
-        </p>
-      </div>
-    )
-  }
+  // Narratives are generated offline; with none for this route there is
+  // nothing a reader can act on, so show no section at all.
+  if (notFound) return null
 
   if (!data) return null
 
@@ -560,12 +548,8 @@ function NarrativeSection({ routeId, period, agency }) {
 
       {data.is_stale && (
         <div className="narrative-stale-banner">
-          <strong>Diagnosis is out of date.</strong> The diagnostic profile has changed
-          since this narrative was generated. Re-run:{' '}
-          <code>
-            scripts/generate_route_diagnosis.py --route {routeId}
-            {period && period !== 'all' ? ` --period ${period}` : ''}
-          </code>
+          <strong>Diagnosis is out of date.</strong> The data has changed since this
+          narrative was generated.
         </div>
       )}
 

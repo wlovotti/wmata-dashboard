@@ -54,13 +54,13 @@ const routeData = {
   },
 }
 
-function mockFetch() {
+function mockFetch(overrides = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn((url) => {
       const u = String(url)
       if (u.startsWith('/api/routes/D72/trend')) return jsonResponse({ trend_data: [] })
-      if (u.startsWith('/api/routes/D72')) return jsonResponse(routeData)
+      if (u.startsWith('/api/routes/D72')) return jsonResponse({ ...routeData, ...overrides })
       return jsonResponse({})
     }),
   )
@@ -102,5 +102,37 @@ describe('RouteDetail server delta flatThreshold', () => {
     )
     expect(card).toHaveTextContent('▲')
     expect(card).not.toHaveTextContent('→')
+  })
+})
+
+describe('RouteDetail tile dates', () => {
+  test('states which service day the tiles cover', async () => {
+    mockFetch({
+      live_metrics_as_of_date: '2026-12-17',
+      excess_trip_time_as_of_date: '2026-12-17',
+    })
+    renderDetail()
+    expect(await screen.findByText('Thu, Dec 17, 2026')).toBeVisible()
+    expect(screen.queryByText('(Thu, Dec 17, 2026)')).not.toBeInTheDocument()
+  })
+
+  test('dates the trips-running-long tile separately when it is from another day', async () => {
+    mockFetch({
+      live_metrics_as_of_date: '2026-12-17',
+      excess_trip_time_as_of_date: '2026-12-15',
+    })
+    renderDetail()
+    expect(await screen.findByText('(Tue, Dec 15, 2026)')).toBeVisible()
+  })
+
+  test('says how many of the 7 calendar days behind the arrows have data', async () => {
+    mockFetch({
+      live_metrics_as_of_date: '2026-12-17',
+      deltas: { otp: { value: 2.7, valid: true, current_n: 3, prior_n: 7 } },
+    })
+    renderDetail()
+    expect(
+      await screen.findByText(/last 7 calendar days \(3 with data\) with the 7 before/),
+    ).toBeVisible()
   })
 })

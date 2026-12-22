@@ -42,7 +42,7 @@ function TargetSubline({ current, target, format, higherIsBetter = true }) {
     <div
       className="metric-target-subline"
       style={{ color }}
-      title="Per-route target (config/route_targets.yaml)"
+      title="Per-route target"
     >
       tgt {format(target)}
     </div>
@@ -706,8 +706,8 @@ function RouteList() {
             )}
             <p className="contrib-methodology-note">
               Contribution = (reference − route value) × scheduled trips, sign-flipped for
-              lower-is-better metrics. Reference is the route&apos;s configured target when set
-              (config/route_targets.yaml), otherwise the system {days}-day window mean.
+              lower-is-better metrics. Reference is the route&apos;s configured target when set,
+              otherwise the system {days}-day window mean.
             </p>
           </div>
         )}
@@ -788,7 +788,7 @@ function RouteList() {
                   {route.is_frequent && (
                     <span
                       className="frequent-badge"
-                      title="WMATA frequent-service route — EWT is the rider-relevant headline metric (config/frequent_routes.yaml)"
+                      title="WMATA frequent-service route — EWT is the rider-relevant headline metric"
                     >
                       Freq
                     </span>

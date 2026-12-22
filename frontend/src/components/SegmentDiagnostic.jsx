@@ -439,7 +439,7 @@ function SegmentDiagnostic() {
             a shared infrastructure chokepoint, a candidate for transit signal
             priority, queue-jumps, or dedicated lanes. Stop-pair identity only;
             see the <strong>Corridors</strong> view for shape-aware rollup
-            across same-street stops with different stop IDs (NOTES-62).
+            across same-street stops with different stop IDs.
           </p>
         ) : (
           <p className="drilldown-anchor">
@@ -448,7 +448,7 @@ function SegmentDiagnostic() {
             Catches cross-route delay that the stop-pair view misses when
             routes use different stop IDs on the same street (e.g. near-side
             vs far-side stops on the same intersection). Identified once per
-            GTFS reload — see <code>pipelines/refresh_corridors.py</code>.
+            schedule update.
           </p>
         )}
 

@@ -18,6 +18,7 @@ import useUrlState from '../hooks/useUrlState'
 import useWindowDays, { appendWindowParam } from '../hooks/useWindowDays'
 import useAgency, { AGENCY_LABELS, DEFAULT_AGENCY } from '../hooks/useAgency'
 import { apiUrl } from '../utils/apiUrl'
+import { formatServiceDate } from '../utils/formatters'
 import './RouteDetail.css'
 
 // Day-type / time-period filter options (NOTES-41). Keys must match the API's
@@ -447,6 +448,16 @@ function RouteDetail() {
         </label>
       </div>
 
+      {hasMetrics && routeData.live_metrics_as_of_date && (
+        <p className="tile-period-note">
+          <strong>{formatServiceDate(routeData.live_metrics_as_of_date)}</strong>, the latest{' '}
+          {dayType !== 'all' ? 'matching ' : ''}day with data. Arrows compare the last 7
+          calendar days
+          {routeData.deltas?.otp?.current_n < 7 && ` (${routeData.deltas.otp.current_n} with data)`}{' '}
+          with the 7 before.
+        </p>
+      )}
+
       {(() => {
         // NOTES-56: WMATA-designated frequent-service routes get EWT
         // as the headline KPI; standard routes keep OTP. The two cards
@@ -532,7 +543,7 @@ function RouteDetail() {
                 <div>
                   <span
                     className="headline-kpi-tag"
-                    title="EWT is the rider-relevant headline for WMATA frequent-service routes (config/frequent_routes.yaml)"
+                    title="EWT is the rider-relevant headline for WMATA frequent-service routes"
                   >
                     Frequent service
                   </span>
@@ -682,6 +693,13 @@ function RouteDetail() {
                   {excessOverSchedPct != null && ` (${excessOverSchedPct >= 0 ? '+' : ''}${excessOverSchedPct}%)`}
                 </div>
               )}
+              {routeData.excess_trip_time_as_of_date != null &&
+                routeData.live_metrics_as_of_date != null &&
+                routeData.excess_trip_time_as_of_date !== routeData.live_metrics_as_of_date && (
+                  <div className="stat-footnote">
+                    ({formatServiceDate(routeData.excess_trip_time_as_of_date)})
+                  </div>
+                )}
               {routeData.excess_trip_time_pct == null && (
                 <div className="stat-footnote">
                   (no qualifying trips)

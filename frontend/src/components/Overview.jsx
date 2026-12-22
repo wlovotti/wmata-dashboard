@@ -323,6 +323,7 @@ function Overview() {
         systemMetrics={systemMetrics}
         scorecardRoutes={displayScorecard?.routes ?? null}
         otpSeries={otpSeries}
+        status={displayHeroOtpTrend ? 'ready' : heroOtpError ? 'error' : 'loading'}
       />
 
       {/* "Where is it going badly" fold: system map + movers side by side.

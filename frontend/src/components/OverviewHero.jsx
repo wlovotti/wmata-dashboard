@@ -7,6 +7,13 @@ import CompareStrip from './CompareStrip'
 // 0.5 flat threshold so the hero never contradicts the trend cards below.
 const HERO_FLAT_PP = 0.5
 
+// Headline when there is no weekly mean to show, by fetch state.
+const THIN_HEADLINE = {
+  loading: 'Loading this week’s on-time performance…',
+  error: 'This week’s on-time performance couldn’t be loaded.',
+  ready: 'System verdict unavailable — not enough history yet this week.',
+}
+
 /**
  * Build the hero's plain-language week-over-week clause from a
  * computeWindowDelta result. Exposed for the component's tests via render
@@ -35,9 +42,11 @@ function weekClause(delta) {
  *   /api/routes, or null while loading.
  * @param {Array<{date: string, value: number|null, data_quality?: string}>} props.otpSeries
  *   daily OTP percent rows.
+ * @param {'loading'|'error'|'ready'} [props.status] - state of the OTP fetch;
+ *   only 'ready' may claim there isn't enough history.
  * @returns {JSX.Element}
  */
-function OverviewHero({ systemMetrics, scorecardRoutes, otpSeries }) {
+function OverviewHero({ systemMetrics, scorecardRoutes, otpSeries, status = 'ready' }) {
   const cleanOtp = (otpSeries || []).filter((r) => r.data_quality !== 'partial')
   const weekDelta = computeWindowDelta(cleanOtp)
   const worst = worstMetric(systemMetrics || [])
@@ -52,7 +61,7 @@ function OverviewHero({ systemMetrics, scorecardRoutes, otpSeries }) {
     <div className={`overview-hero ${tint}`} role="status">
       {weekDelta == null ? (
         <p className="overview-hero-headline">
-          System verdict unavailable — not enough history yet this week.
+          {THIN_HEADLINE[status]}
         </p>
       ) : (
         <p className="overview-hero-headline">

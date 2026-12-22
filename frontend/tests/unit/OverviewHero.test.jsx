@@ -66,4 +66,13 @@ describe('OverviewHero', () => {
     renderHero({ otpSeries: [{ date: day(1), value: 75 }] })
     expect(screen.getByText(/not enough history yet/i)).toBeVisible()
   })
+
+  test.each([
+    ['loading', /Loading this week/i],
+    ['error', /couldn’t be loaded/i],
+  ])('while %s it does not claim there is too little history', (status, text) => {
+    renderHero({ otpSeries: [], status })
+    expect(screen.getByText(text)).toBeVisible()
+    expect(screen.queryByText(/not enough history/i)).not.toBeInTheDocument()
+  })
 })

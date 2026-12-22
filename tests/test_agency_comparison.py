@@ -9,6 +9,7 @@ in-memory SQLite session per simulated agency to exercise the cross-session
 logic without a real second Postgres database.
 """
 
+import re
 from datetime import timedelta
 
 import pytest
@@ -385,6 +386,11 @@ class TestGetAgencyComparisonData:
         assert "7:00" in joined and "19:00" in joined
         assert "current" in joined  # current-schedule disclosure
         assert "random" in joined  # random-arrival assumption for SWT
+
+    def test_caveats_carry_no_internal_references(self):
+        """Caveats are shown to readers: no file names, PR numbers or issue ids."""
+        for caveat in get_agency_comparison_data({})["caveats"]:
+            assert not re.search(r"\.py|\.yaml|PR #|NOTES-|#\d|_", caveat), caveat
 
 
 class TestAgencyComparisonEndpoint:

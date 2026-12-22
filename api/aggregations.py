@@ -3010,70 +3010,24 @@ AGENCY_COMPARISON_METRICS = ("otp", "service_delivered", "swt", "ewt", "bunching
 AGENCY_COMPARISON_WINDOW_START = date_type(2026, 7, 23)
 
 AGENCY_COMPARISON_CAVEATS = [
-    "Frequent-route designation differs per agency: WMATA uses an official "
-    "list (config/frequent_routes.yaml, from WMATA's Better Bus service "
-    "maps); SFMTA has no equivalent published list yet, so EWT here is "
-    "scoped by the same data-driven per-cell-hour gate (src/ewt.py, "
-    "scheduled headway ≤ 15 min) used internally for both agencies.",
-    "On-time performance uses the same −2/+7 minute window for both "
-    "agencies, but each transit agency publishes its own official OTP "
-    "standard -- this comparison does not match either agency's public "
-    "reporting.",
-    "SFMTA schedule and real-time data come from 511.org, which has a "
-    "known duplicate stop_sequence artifact (PR #180) that can affect "
-    "per-stop matching; treat SFMTA figures as directionally reliable "
-    "rather than exact.",
-    "Both agencies' metrics are trip_update-sourced and share one "
-    "completeness check (src/data_completeness.py). Until 2026-09 that "
-    "check's numerator could not see SFMTA's trip-update polls, so every "
-    "SFMTA day was stamped data_quality='partial' regardless of "
-    "collection health; the check now counts trip-update poll timestamps "
-    "too, and dates stamped before that change are corrected by "
-    "pipelines/restamp_data_quality.py. A 'partial' flag on either agency "
-    "means lower confidence for that day, not missing data -- partial "
-    "days are included here, not excluded.",
-    "The daytime service-level tile is computed from each agency's "
-    "current GTFS weekday schedule, 7:00-19:00 agency-local: per "
-    "route-direction, the stop with the most scheduled arrivals serves "
-    "as reference stop and all route-directions' headways pool "
-    "together -- a trip-weighted view (frequent routes weigh "
-    "proportionally more), not ridership-weighted (neither pipeline "
-    "has APC data). It reflects the schedule as of today, not the "
-    "historical schedule of the comparison window.",
-    "Scheduled wait covers only frequent-gated cell-hours -- the same "
-    "pool as excess wait, so scheduled + excess = actual wait -- and "
-    "assumes riders arrive at random. Infrequent routes are excluded "
-    "because riders there time their arrivals to the timetable; the "
-    "service-level tile is the all-bus-routes view of the schedule "
-    "promise.",
-    "SFMTA's GTFS feed is multi-modal -- 7 Muni Metro light-rail routes "
-    "(route_type 0) and 3 cable-car routes (route_type 5) alongside 58 "
-    "bus routes -- while WMATA's feed is bus-only (route_type 3, 128 "
-    "routes). The service-level tile (computed live) and the "
-    "EWT/SWT/bunching pools are filtered to route_type=3 for both "
-    "agencies (the bus-only comparison filtering, PR #201); WMATA's "
-    "filter is a no-op. EWT/SWT/bunching are read from the materialized "
-    "system_metrics_daily table, though, so the filter only takes "
-    "effect for dates computed after PR #201 landed -- SFMTA dates "
-    "already in this window (2026-07-23 onward) may still hold their "
-    "pre-fix all-modes values until a one-time backfill re-upserts "
-    "them (see PR #201's body for the backfill command). The OTP and "
-    "service-delivered tiles are not mode-filtered and still pool "
-    "every route in each agency's feed, so SFMTA's figures there "
-    "include its light-rail and cable-car service (~15% of SFMTA's "
-    "stop_events).",
-    "The OTP and service-delivered route_distribution blocks (NOTES-141) "
-    "weight every route equally, regardless of ridership -- neither "
-    "agency's data here carries ridership/APC counts, so a 2-trip-a-day "
-    "route counts the same as a trunk line. The two agencies also have "
-    "different route counts (WMATA's bus-only feed vs SFMTA's bus + "
-    "light-rail + cable-car feed), so a share figure (e.g. 'X% of routes "
-    "at or above target') is a share of different denominators between "
-    "columns -- read the accompanying route_count before comparing "
-    "shares directly. The >=75% OTP / >=95% service-delivered thresholds "
-    "are WMATA's own system-wide targets (config/route_targets.yaml), "
-    "applied to both agencies so the comparison uses one yardstick -- "
-    "they are not SFMTA's own published commitments.",
+    "On-time means 2 minutes early to 7 minutes late for both agencies. Each "
+    "agency's own published standard differs, so these won't match its reports.",
+    "On-time performance and service delivered cover every route in each feed. "
+    "Muni's therefore include light rail and cable cars; WMATA's are bus only. "
+    "Wait, bunching and service-level figures are bus only for both.",
+    "Wait figures count only the hours when a route is scheduled "
+    "frequently: every 15 minutes or better, or 20 for routes WMATA "
+    "publishes as medium-frequency. Bunching counts all hours.",
+    "Scheduled wait plus excess wait is the actual average wait, assuming riders arrive at random.",
+    "Daytime service level comes from today's current weekday schedule, "
+    "7:00–19:00 local, not the schedule in force during the window. It is "
+    "trip-weighted, so frequent routes count for more.",
+    "Route distributions count every route equally, however many riders it "
+    "carries; we have no ridership data. The 75% and 95% thresholds are "
+    "WMATA's targets, applied to both agencies.",
+    "Days flagged partial had gaps in data collection. They are included, with lower confidence.",
+    "Muni's data comes from 511.org, which sometimes repeats a stop within a "
+    "trip. Treat Muni figures as directionally reliable, not exact.",
 ]
 
 

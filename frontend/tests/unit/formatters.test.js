@@ -1,14 +1,15 @@
 /**
  * Characterization tests for utils/formatters.js.
  *
- * All four exported functions: formatDeviationMmSs, formatDeviationSignedSec,
- * formatContribMetricValue, todayEasternIso.
+ * The exported functions: formatDeviationMmSs, formatDeviationSignedSec,
+ * formatContribMetricValue, todayEasternIso, formatServiceDate.
  */
 import {
   formatDeviationMmSs,
   formatDeviationSignedSec,
   formatContribMetricValue,
   todayEasternIso,
+  formatServiceDate,
 } from '../../src/utils/formatters'
 
 // ── formatDeviationMmSs ──────────────────────────────────────────────────────
@@ -142,5 +143,16 @@ describe('todayEasternIso', () => {
     const parsed = new Date(result + 'T00:00:00')
     expect(parsed).not.toBeNaN()
     expect(parsed.getFullYear()).toBeGreaterThanOrEqual(2024)
+  })
+})
+
+describe('formatServiceDate', () => {
+  test('formats the calendar date without a timezone shift', () => {
+    expect(formatServiceDate('2026-12-17')).toBe('Thu, Dec 17, 2026')
+  })
+
+  test('returns unparseable input unchanged', () => {
+    expect(formatServiceDate('n/a')).toBe('n/a')
+    expect(formatServiceDate(null)).toBeNull()
   })
 })
