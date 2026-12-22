@@ -206,7 +206,7 @@ def _latest_service_date_for_day_type(db: Session, day_type_filter: str):
 
     `day_type_filter` is one of `all` / `weekday` / `saturday` / `sunday`.
     `all` falls through to `_latest_service_date_with_stop_events`. Otherwise
-    we scan distinct service_dates desc and return the first whose day_type
+    we step back through the stored dates and return the first whose day_type
     matches. Returns None when no matching date has stop_events. Used by
     the RouteDetail filter (NOTES-41) so the headline picks a date the
     user's day-type filter would actually contribute to — anchoring on
@@ -215,22 +215,18 @@ def _latest_service_date_for_day_type(db: Session, day_type_filter: str):
     if day_type_filter == ALL_DAY_TYPES:
         return _latest_service_date_with_stop_events(db)
 
-    # Distinct dates with stop_events, newest-first. Scan in Python to filter
-    # by day_type — the date count is small (≤ a few months in production)
-    # so this is cheap; the alternative (a Calendar join) trips the SQLite
-    # parity rule and isn't load-bearing for performance here.
-    date_strs = [
-        s
-        for (s,) in db.query(StopEvent.service_date)
-        .distinct()
-        .order_by(StopEvent.service_date.desc())
-        .all()
-    ]
-    for s in date_strs:
-        d = datetime.strptime(s, "%Y-%m-%d").date()
-        if _day_type_for(d) == day_type_filter:
-            return d
-    return None
+    # Step back one stored date at a time. Each step is a single index probe
+    # (service_date leads the unique index), where SELECT DISTINCT would read
+    # the whole table (issue #313).
+    current = _latest_service_date_with_stop_events(db)
+    while current is not None and _day_type_for(current) != day_type_filter:
+        earlier = (
+            db.query(func.max(StopEvent.service_date))
+            .filter(StopEvent.service_date < current.isoformat())
+            .scalar()
+        )
+        current = date_type.fromisoformat(earlier) if earlier else None
+    return current
 
 
 def _latest_service_date_for_route(db: Session, route_id: str):
@@ -1099,6 +1095,38 @@ def get_live_metrics_for_window(
         return result
 
 
+# A snapshot id no GTFS row carries: schedule queries pinned to it find nothing.
+_NO_GTFS_SNAPSHOT = -1
+
+
+def _agency_id_epochs(agency: str) -> tuple[date_type, ...]:
+    """Service dates on which ``agency``'s feed ids were renumbered (issue #292)."""
+    from src.agency_config import load_agency_config
+
+    return load_agency_config(agency).id_epochs
+
+
+def _gtfs_snapshot_for_live_date(db: Session, service_date: date_type, agency: str) -> int | None:
+    """``gtfs_snapshot_id`` to compute ``service_date`` against at request time.
+
+    None means the live schedule. The daily batch pins each date the same way
+    (issue #258); request-time computes need it too, because the live schedule
+    stops covering earlier dates as soon as a new feed is loaded (#313, #314).
+    When no snapshot is on the date's side of an id epoch, returns an id that
+    matches nothing: "no schedule" is honest, the live one would be wrong.
+    """
+    from src.agency_config import load_agency_config
+    from src.gtfs_versioning import resolve_gtfs_snapshot_for_date
+
+    choice = resolve_gtfs_snapshot_for_date(
+        db,
+        service_date,
+        load_agency_config(agency).timezone,
+        id_epochs=_agency_id_epochs(agency),
+    )
+    return _NO_GTFS_SNAPSHOT if choice.no_eligible_snapshot else choice.override_id
+
+
 def _compute_single_route_live_metrics(
     db: Session,
     route_id: str,
@@ -1125,10 +1153,14 @@ def _compute_single_route_live_metrics(
 
     `agency` (PR #242 review finding 5) is forwarded to
     `compute_ewt_headline_for_route`'s cell-hour gate lookup.
+
+    The schedule side of every metric is the one in force on `service_date`
+    (`_gtfs_snapshot_for_live_date`), not necessarily the live one.
     """
     early_sec, late_sec = otp_window_bounds(otp_window)
+    snapshot_id = _gtfs_snapshot_for_live_date(db, service_date, agency)
     return {
-        "service_delivered": compute_service_delivered(db, route_id, service_date),
+        "service_delivered": compute_service_delivered(db, route_id, service_date, snapshot_id),
         "otp_split": compute_otp_split(
             db,
             route_id,
@@ -1138,10 +1170,15 @@ def _compute_single_route_live_metrics(
             late_sec=late_sec,
         ),
         "ewt": compute_ewt_headline_for_route(
-            db, route_id, service_date, period_key=period_key, agency=agency
+            db,
+            route_id,
+            service_date,
+            period_key=period_key,
+            agency=agency,
+            gtfs_snapshot_id=snapshot_id,
         ),
         "bunching": compute_bunching_headline_for_route(
-            db, route_id, service_date, period_key=period_key
+            db, route_id, service_date, period_key=period_key, gtfs_snapshot_id=snapshot_id
         ),
     }
 
@@ -2228,10 +2265,10 @@ def get_route_trend_data(
     Computes daily values for OTP, headway, speed, or service-delivered over the
     specified time period. Used for trend charts on the route detail page.
 
-    `service_delivered` is computed live per service_date from `runs` + GTFS
-    via `compute_service_delivered` (NOTES-37). The trend loop pays one pair
-    of count queries per day in the window; acceptable on a per-route detail
-    page (not iterated over a route list).
+    `service_delivered` reads the trip counts stored in
+    `route_metrics_daily_overlay`, which were computed against the schedule in
+    force on each date (issue #314). A date with runs but no stored row is
+    computed live against that date's schedule.
 
     `day_type_filter` (NOTES-41) drops dates whose day-of-week doesn't match
     (weekday / saturday / sunday); the row's value is set to `None` so the
@@ -2278,13 +2315,14 @@ def get_route_trend_data(
     start_date = end_date - timedelta(days=days)
     pruned = {d for d in pruned_dates(db, agency) if start_date <= d <= end_date}
     retention = retention_note(db, agency, start_date)
-    old_overlay: dict[str, RouteMetricsDailyOverlay] = {}
-    if pruned:
-        old_overlay = {
+    overlay_by_date: dict[str, RouteMetricsDailyOverlay] = {}
+    if pruned or metric == "service_delivered":
+        overlay_by_date = {
             row.service_date: row
             for row in db.query(RouteMetricsDailyOverlay).filter(
                 RouteMetricsDailyOverlay.route_id == route_id,
-                RouteMetricsDailyOverlay.service_date.in_([d.isoformat() for d in pruned]),
+                RouteMetricsDailyOverlay.service_date >= start_date.isoformat(),
+                RouteMetricsDailyOverlay.service_date <= end_date.isoformat(),
             )
         }
 
@@ -2294,7 +2332,7 @@ def get_route_trend_data(
 
     def _aggregate_value(d: date_type, metric_name: str) -> float | None:
         """Overlay-backed value for a pruned date, or None when no aggregate answers it."""
-        row = old_overlay.get(d.isoformat())
+        row = overlay_by_date.get(d.isoformat())
         if row is None:
             return None
         if metric_name == "otp":
@@ -2325,8 +2363,8 @@ def get_route_trend_data(
             return True
         return _day_type_for(d) == day_type_filter
 
-    # service_delivered: compute per-day from runs + GTFS. Emit one row per
-    # service date in the window; days with no observations carry
+    # service_delivered: stored trip counts per day (see docstring). Emit one
+    # row per service date in the window; days with no observations carry
     # `service_delivered_ratio: null` so the frontend can distinguish "no
     # data" from "ran zero trips" and skip the point in both the sparkline
     # and the 7-vs-prior-7-day delta. The discriminator is `Run` existence
@@ -2335,11 +2373,21 @@ def get_route_trend_data(
     # `delivered_trips == 0`, that's a real 0% (every trip was too thin to
     # count as delivered).
     if metric == "service_delivered":
+        dates_with_runs = {
+            iso
+            for (iso,) in db.query(Run.service_date)
+            .filter(
+                Run.route_id == route_id,
+                Run.service_date >= start_date.isoformat(),
+                Run.service_date <= end_date.isoformat(),
+            )
+            .distinct()
+        }
         trend_data = []
         current = start_date
         while current <= end_date:
             if _pruned(current):
-                row = old_overlay.get(current.isoformat())
+                row = overlay_by_date.get(current.isoformat())
                 trend_data.append(
                     _pruned_row(
                         current,
@@ -2364,27 +2412,23 @@ def get_route_trend_data(
                 )
                 current = current + timedelta(days=1)
                 continue
-            sd = compute_service_delivered(db, route_id, current)
-            ratio = sd.get("ratio")
-            scheduled = sd.get("scheduled_trips") or 0
-            delivered = sd.get("delivered_trips") or 0
-            # No-data discriminator: if the schedule says 0 trips, ratio is
-            # already None (route doesn't run that day_type). If scheduled > 0
-            # but we observed nothing at all, treat as no data — otherwise
-            # phantom 0% points dominate the chart and the delta. Cheap
-            # existence check (LIMIT 1 effectively).
-            if ratio is not None and delivered == 0:
-                has_runs = (
-                    db.query(Run.id)
-                    .filter(
-                        Run.route_id == route_id,
-                        Run.service_date == current.isoformat(),
-                    )
-                    .first()
-                    is not None
+            row = overlay_by_date.get(current.isoformat())
+            has_runs = current.isoformat() in dates_with_runs
+            if row is not None:
+                scheduled, delivered = row.scheduled_trips, row.delivered_trips
+            elif has_runs:
+                sd = compute_service_delivered(
+                    db,
+                    route_id,
+                    current,
+                    _gtfs_snapshot_for_live_date(db, current, agency),
                 )
-                if not has_runs:
-                    ratio = None
+                scheduled, delivered = sd["scheduled_trips"], sd["delivered_trips"]
+            else:
+                scheduled = delivered = 0
+            # Null when the route wasn't scheduled, or nothing was observed at
+            # all: a phantom 0% would dominate the chart.
+            ratio = round(delivered / scheduled, 4) if scheduled and has_runs else None
             trend_data.append(
                 {
                     "date": current.isoformat(),
