@@ -1831,6 +1831,165 @@ def build_scorecard(
 
 
 # ---------------------------------------------------------------------------
+# Revision note: what moved against a superseded version (issue #285)
+# ---------------------------------------------------------------------------
+
+_REVISION_STATISTICS: tuple[str, ...] = ("mean", "median", "min", "max", "days_included")
+
+
+def _headline_figure(metric: str, summary: dict, statistic: str) -> tuple:
+    """``(raw value, date or None, printed form)`` of one headline statistic.
+
+    ``summary`` is a `summarize_daily_metric` block. The printed form is what
+    the report shows: the value through `fmt_metric`, plus the date for the
+    lowest and highest day.
+    """
+    if statistic == "days_included":
+        value = summary.get("n_days_included")
+        return value, None, str(value)
+    if statistic in ("min", "max"):
+        block = summary.get(statistic) or {}
+        value, day = block.get("value"), block.get("date")
+        return value, day, f"{fmt_metric(metric, value)} {day}"
+    value = summary.get(statistic)
+    return value, None, fmt_metric(metric, value)
+
+
+def moved_figures(previous: dict, current: dict) -> list[dict]:
+    """Headline figures that print differently between two scorecard dicts.
+
+    For every agency and `HEADLINE_METRICS` entry, compares the period mean,
+    median day, lowest and highest day (value or date) and days included at
+    the report's display rounding. Deliberately not `MATERIAL_SHIFT`: a
+    correction far below that threshold still changes a figure someone may
+    have cited. An agency or metric present in only one dict is one
+    ``added`` / ``removed`` entry.
+    """
+    old_agencies, new_agencies = previous["agencies"], current["agencies"]
+    moved: list[dict] = []
+    for agency in [*new_agencies, *(a for a in old_agencies if a not in new_agencies)]:
+        old, new = old_agencies.get(agency), new_agencies.get(agency)
+        name = (new or old).get("display_name", agency)
+        entry = {"agency": agency, "agency_name": name}
+        if old is None or new is None:
+            change = "added" if old is None else "removed"
+            moved.append({"change": change, **entry, "metric": None, "statistic": None})
+            continue
+        for metric in HEADLINE_METRICS:
+            a, b = old["metrics"].get(metric), new["metrics"].get(metric)
+            if a is None or b is None:
+                if a is not b:
+                    change = "added" if a is None else "removed"
+                    moved.append({"change": change, **entry, "metric": metric, "statistic": None})
+                continue
+            for statistic in _REVISION_STATISTICS:
+                old_value, old_date, old_text = _headline_figure(metric, a, statistic)
+                new_value, new_date, new_text = _headline_figure(metric, b, statistic)
+                if old_text == new_text:
+                    continue
+                row = {
+                    "change": "changed",
+                    **entry,
+                    "metric": metric,
+                    "statistic": statistic,
+                    "previous": old_value,
+                    "new": new_value,
+                }
+                if statistic in ("min", "max"):
+                    row.update(previous_date=old_date, new_date=new_date)
+                moved.append(row)
+    return moved
+
+
+def build_revision(previous: dict, current: dict, reason: str | None = None) -> dict:
+    """The ``revision`` block for ``current``, which supersedes ``previous``.
+
+    Identifies the superseded version by its generation time, generator
+    commit and source digest (the last two None when it recorded no
+    provenance), carries ``reason`` verbatim, and lists `moved_figures`.
+    """
+    provenance = previous.get("provenance") or {}
+    return {
+        "previous_generated_at_utc": previous.get("generated_at_utc"),
+        "previous_git_commit": provenance.get("git_commit"),
+        "previous_source_digest": provenance.get("source_digest"),
+        "reason": reason,
+        "moved": moved_figures(previous, current),
+    }
+
+
+_STATISTIC_LABELS: dict[str, str] = {
+    "mean": "period mean",
+    "median": "median day",
+    "min": "lowest day",
+    "max": "highest day",
+    "days_included": "days included",
+}
+
+_REVISION_METHOD_TEXT = (
+    "**Revision note.** Headline figures are, for each agency and each Summary metric, the "
+    "period mean, the median day, the lowest and highest day, and the number of days "
+    "included. One has moved when it prints differently at the precision this report shows, "
+    "or when the date of the lowest or highest day changes; the material-shift threshold of "
+    "the robustness notes is not applied. Other figures are not compared."
+)
+
+
+def _revision_line(entry: dict) -> str:
+    """One Markdown bullet for a ``revision.moved`` entry."""
+    subject = entry["agency_name"]
+    metric = entry["metric"]
+    if metric is not None:
+        label = METRIC_LABELS[metric]
+        subject = f"{subject} {label[0].lower()}{label[1:]}"
+    if entry["change"] == "added":
+        return f"- {subject}: added (not in the previous version)"
+    if entry["change"] == "removed":
+        return f"- {subject}: removed (only in the previous version)"
+    statistic = entry["statistic"]
+    values = []
+    for side in ("previous", "new"):
+        value = entry[side]
+        text = str(value) if statistic == "days_included" else fmt_metric(metric, value)
+        day = entry.get(f"{side}_date")
+        values.append(f"{text} ({day})" if day else text)
+    return f"- {subject}, {_STATISTIC_LABELS[statistic]}: {values[0]} to {values[1]}"
+
+
+_REVISION_SCOPE_TEXT = (
+    "Only the Summary's headline metrics are compared, so other figures in this report may "
+    "differ too."
+)
+
+
+def _render_revision(revision: dict) -> list[str]:
+    """Revision paragraph and list of moved figures, from the ``revision`` block only."""
+    generated = revision.get("previous_generated_at_utc")
+    commit = revision.get("previous_git_commit")
+    digest = revision.get("previous_source_digest")
+    sentence = (
+        "Revision: this report supersedes the version generated "
+        f"{generated.replace('T', ' ') + ' UTC' if generated else 'at an unrecorded time'} "
+        f"(generator commit {f'`{commit[:12]}`' if commit else 'not recorded'}, "
+        f"source digest {f'`{digest[:16]}`' if digest else 'not recorded'})."
+    )
+    reason = revision.get("reason")
+    if reason:
+        closed = reason.rstrip()
+        if not closed.endswith((".", "!", "?")):
+            closed += "."
+        sentence += f" Reason: {closed}"
+    sentence += f" {_REVISION_SCOPE_TEXT}"
+    if not revision["moved"]:
+        return [f"{sentence} No headline figure changed at the precision shown."]
+    return [
+        f"{sentence} Headline figures that moved, previous to new:",
+        "",
+        *(_revision_line(e) for e in revision["moved"]),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Markdown rendering (from the dict only)
 # ---------------------------------------------------------------------------
 
@@ -2997,6 +3156,7 @@ def render_markdown(scorecard: dict) -> str:
     rev = _revised(m)
     lfl_subjects = _peer_lfl_subjects(scorecard, subject)
     floors = m["route_floors"]
+    revision = scorecard.get("revision")
     early_min = m["otp_window_sec"]["early"] // 60
     late_min = m["otp_window_sec"]["late"] // 60
     lines = [
@@ -3009,6 +3169,7 @@ def render_markdown(scorecard: dict) -> str:
         "",
         *_render_provenance(scorecard.get("provenance") or {}),
         "",
+        *([*_render_revision(revision), ""] if revision else []),
         "## Summary",
         "",
         *_render_summary(scorecard, subject, peers),
@@ -3148,6 +3309,7 @@ def render_markdown(scorecard: dict) -> str:
         "as such; an annotation is not checked against the data and never changes a figure."
         + (_LIKE_FOR_LIKE_TEXT if rev else ""),
         "",
+        *([_REVISION_METHOD_TEXT, ""] if revision else []),
         "**Sources.** Only the kept-forever daily aggregate tables are read: "
         "`system_metrics_daily` (one row per service date) and `route_metrics_daily_overlay` "
         "(per-route, per-date sufficient statistics). Stop-level rows are pruned after a "
