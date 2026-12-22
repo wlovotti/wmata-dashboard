@@ -443,16 +443,16 @@ def _compute_live_metrics_uncached(
     route has no entry in that source.
 
     `agency` (PR #242 review finding 5) is forwarded to
-    `compute_ewt_headline_for_routes` for its cell-hour gate lookup;
-    defaults to `"wmata"` so callers that don't know their agency (this
-    function's cache key is per-database anyway) keep today's behavior.
+    `compute_ewt_headline_for_routes` for its cell-hour gate lookup, and sets
+    the zone arrivals are bucketed in; defaults to `"wmata"`.
     """
+    tz_name = _agency_timezone(agency)
     sched = fetch_scheduled_cell_hours_for_date(db, service_date)
     ewt_by_route = compute_ewt_headline_for_routes(
-        db, service_date, sched_by_route_cell_hour=sched, agency=agency
+        db, service_date, sched_by_route_cell_hour=sched, tz_name=tz_name, agency=agency
     )
     bunching_by_route = compute_bunching_headline_for_routes(
-        db, service_date, sched_by_route_cell_hour=sched
+        db, service_date, sched_by_route_cell_hour=sched, tz_name=tz_name
     )
     sd_by_route = {r["route_id"]: r for r in compute_service_delivered_for_routes(db, service_date)}
     otp_by_route = {r["route_id"]: r for r in compute_otp_split_for_routes(db, service_date)}
@@ -872,7 +872,8 @@ def _compute_live_metrics_for_window_uncached(
 
     `agency` (PR #242 review finding 5) is forwarded to
     `compute_ewt_headline_for_routes_multi_date` for its per-route
-    cell-hour gate lookup; defaults to `"wmata"`.
+    cell-hour gate lookup, and sets the zone arrivals are bucketed in;
+    defaults to `"wmata"`.
 
     `data_quality='partial'` dates (NOTES-123) are dropped from the window
     up front, before any tier below is consulted — same treatment as a
@@ -968,12 +969,14 @@ def _compute_live_metrics_for_window_uncached(
         # observed_arrival_ts), differing only in whether they pair across
         # non-SCHEDULED rows. Sharing the materialization saves ~9s on cold.
         observed_rows = fetch_observed_stop_events_for_window(db, cold_dates)
+        tz_name = _agency_timezone(agency)
 
         ewt_by_date = compute_ewt_headline_for_routes_multi_date(
             db,
             cold_dates,
             sched_by_date=sched_by_date,
             observed_rows=observed_rows,
+            tz_name=tz_name,
             agency=agency,
         )
         bunching_by_date = compute_bunching_headline_for_routes_multi_date(
@@ -981,6 +984,7 @@ def _compute_live_metrics_for_window_uncached(
             cold_dates,
             sched_by_date=sched_by_date,
             observed_rows=observed_rows,
+            tz_name=tz_name,
         )
 
         # Service-delivered and OTP are still per-date — each does a small
@@ -1111,6 +1115,17 @@ def _agency_id_epochs(agency: str) -> tuple[date_type, ...]:
     return load_agency_config(agency).id_epochs
 
 
+def _agency_timezone(agency: str) -> str:
+    """IANA zone ``agency``'s schedule is written in (issue #315).
+
+    GTFS times are agency-local, so any compute that buckets observed arrivals
+    by hour must be given this; the helpers it calls default to Eastern.
+    """
+    from src.agency_config import load_agency_config
+
+    return load_agency_config(agency).timezone
+
+
 def _gtfs_snapshot_for_live_date(db: Session, service_date: date_type, agency: str) -> int | None:
     """``gtfs_snapshot_id`` to compute ``service_date`` against at request time.
 
@@ -1120,13 +1135,12 @@ def _gtfs_snapshot_for_live_date(db: Session, service_date: date_type, agency: s
     When no snapshot is on the date's side of an id epoch, returns an id that
     matches nothing: "no schedule" is honest, the live one would be wrong.
     """
-    from src.agency_config import load_agency_config
     from src.gtfs_versioning import resolve_gtfs_snapshot_for_date
 
     choice = resolve_gtfs_snapshot_for_date(
         db,
         service_date,
-        load_agency_config(agency).timezone,
+        _agency_timezone(agency),
         id_epochs=_agency_id_epochs(agency),
     )
     return _NO_GTFS_SNAPSHOT if choice.no_eligible_snapshot else choice.override_id
@@ -1147,7 +1161,7 @@ def _compute_single_route_live_metrics(
     scorecard build just to pluck a single entry.
 
     `period_key` (NOTES-41) restricts EWT / bunching / OTP to the given
-    Eastern-hour bucket. Service-delivered is trip-level, not stop-level,
+    agency-local hour bucket. Service-delivered is trip-level, not stop-level,
     so the `period_key` doesn't change its value — the trip either ran or
     it didn't, regardless of which hour the rider would have been waiting.
 
@@ -1157,13 +1171,15 @@ def _compute_single_route_live_metrics(
     (`src/bunching.py` is explicitly official-window-only).
 
     `agency` (PR #242 review finding 5) is forwarded to
-    `compute_ewt_headline_for_route`'s cell-hour gate lookup.
+    `compute_ewt_headline_for_route`'s cell-hour gate lookup, and sets the
+    zone arrivals are bucketed in.
 
     The schedule side of every metric is the one in force on `service_date`
     (`_gtfs_snapshot_for_live_date`), not necessarily the live one.
     """
     early_sec, late_sec = otp_window_bounds(otp_window)
     snapshot_id = _gtfs_snapshot_for_live_date(db, service_date, agency)
+    tz_name = _agency_timezone(agency)
     return {
         "service_delivered": compute_service_delivered(db, route_id, service_date, snapshot_id),
         "otp_split": compute_otp_split(
@@ -1171,6 +1187,7 @@ def _compute_single_route_live_metrics(
             route_id,
             service_date,
             period_key=period_key,
+            tz_name=tz_name,
             early_sec=early_sec,
             late_sec=late_sec,
         ),
@@ -1179,11 +1196,17 @@ def _compute_single_route_live_metrics(
             route_id,
             service_date,
             period_key=period_key,
+            tz_name=tz_name,
             agency=agency,
             gtfs_snapshot_id=snapshot_id,
         ),
         "bunching": compute_bunching_headline_for_route(
-            db, route_id, service_date, period_key=period_key, gtfs_snapshot_id=snapshot_id
+            db,
+            route_id,
+            service_date,
+            period_key=period_key,
+            tz_name=tz_name,
+            gtfs_snapshot_id=snapshot_id,
         ),
     }
 
@@ -1213,7 +1236,7 @@ def get_live_metrics_for_route_today(
     `day_type_filter` (NOTES-41) anchors on the latest service_date matching
     the day_type — so picking "Saturday" on a Tuesday surfaces last
     Saturday's metrics, not Tuesday's. `period_key` restricts the live
-    compute to the given Eastern-hour bucket. When `day_type_filter` is
+    compute to the given agency-local hour bucket. When `day_type_filter` is
     anything other than `all`, the cross-route cache is bypassed (it stores
     unfiltered values keyed only by service_date). Single-route compute at
     ~150ms keeps the filter interactive without a full cache rebuild per
@@ -2180,12 +2203,13 @@ def _compute_otp_per_day_with_filters(
     period_key: str,
     early_sec: int = OTP_EARLY_SEC,
     late_sec: int = OTP_LATE_SEC,
+    tz_name: str = "America/New_York",
 ) -> dict[str, float | None]:
     """Per-service-date OTP for one route, computed live from stop_events.
 
     Mirrors `compute_otp_split`'s `all_timepoints` semantics: source =
     proximity (position-derived, every observed stop), bucketed by
-    Eastern hour of `observed_arrival_ts` and filtered by `period_key`.
+    local hour (`tz_name`) of `observed_arrival_ts` and filtered by `period_key`.
     Returns `{date_str: percentage_or_None}` for every date in the window
     — `None` when no qualifying stops exist on that date.
 
@@ -2220,15 +2244,15 @@ def _compute_otp_per_day_with_filters(
         .all()
     )
 
-    # Eastern hour-of-day, same naive-UTC → local convention used elsewhere
+    # Local hour-of-day, same naive-UTC → local convention used elsewhere
     # (DST-aware via zoneinfo). Hoisted once outside the loop rather than
     # reconstructed (and re-imported) per row.
-    eastern_tz = ZoneInfo("America/New_York")
+    tz = ZoneInfo(tz_name)
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # [on_time, total]
     for service_date, dev, ts in rows:
         if ts is None:
             continue
-        h = _hour_in_zone(ts, eastern_tz)
+        h = _hour_in_zone(ts, tz)
         if not is_hour_in_period(h, period_key):
             continue
         counts[service_date][1] += 1
@@ -2498,7 +2522,14 @@ def get_route_trend_data(
     # explicit bounds above so the rider-experience window doesn't touch
     # the default official comparison other callers of the helper rely on.
     otp_by_date = _compute_otp_per_day_with_filters(
-        db, route_id, start_date, end_date, period_key, early_sec=early_sec, late_sec=late_sec
+        db,
+        route_id,
+        start_date,
+        end_date,
+        period_key,
+        early_sec=early_sec,
+        late_sec=late_sec,
+        tz_name=_agency_timezone(agency),
     )
     trend_data = []
     current = start_date
@@ -2938,7 +2969,9 @@ def _system_trend_uncached(db: Session, metric: str, days: int, agency: str = "w
 
     # Compute today live — single-date cost, ~1-2s rather than 60×.
     try:
-        today_metrics = compute_system_metrics_for_date(db, today, agency=agency)
+        today_metrics = compute_system_metrics_for_date(
+            db, today, tz_name=_agency_timezone(agency), agency=agency
+        )
         # Today is always live-computed and therefore considered complete
         # for the trend strip (the live compute doesn't have a quality flag).
         history[today.isoformat()] = {
@@ -4257,8 +4290,9 @@ def get_route_period_drilldown(db: Session, route_id: str, agency: str = "wmata"
     `bunching` lists when the route has no stop_events anywhere yet.
 
     `agency` (PR #242 review finding 5) is forwarded to
-    `compute_ewt_for_route_date`'s cell-hour gate lookup. The schedule side is
-    the one in force on the anchor date, as for the header KPIs.
+    `compute_ewt_for_route_date`'s cell-hour gate lookup, and sets the zone
+    arrivals are bucketed in. The schedule side is the one in force on the
+    anchor date, as for the header KPIs.
     """
     route = db.query(Route).filter(Route.route_id == route_id, Route.is_current).first()
     if not route:
@@ -4275,11 +4309,12 @@ def get_route_period_drilldown(db: Session, route_id: str, agency: str = "wmata"
         }
 
     snapshot_id = _gtfs_snapshot_for_live_date(db, service_date, agency)
+    tz_name = _agency_timezone(agency)
     ewt_rows = compute_ewt_for_route_date(
-        db, route_id, service_date, agency=agency, gtfs_snapshot_id=snapshot_id
+        db, route_id, service_date, tz_name=tz_name, agency=agency, gtfs_snapshot_id=snapshot_id
     )
     bunching_rows = compute_bunching_for_route_date(
-        db, route_id, service_date, gtfs_snapshot_id=snapshot_id
+        db, route_id, service_date, tz_name=tz_name, gtfs_snapshot_id=snapshot_id
     )
 
     return {
@@ -4637,7 +4672,7 @@ def get_route_recent_runs(db: Session, route_id: str, limit: int = 25) -> dict:
 #
 # --- day_type / period filter (PR #83 / NOTES-41 integration) ---
 # `day_type` filters service_dates by day-of-week (matches `_day_type_for`).
-# `period` filters by Eastern hour of `observed_arrival_ts`. SKIPPED rows
+# `period` filters by agency-local hour of `observed_arrival_ts`. SKIPPED rows
 # have null `observed_arrival_ts` and survive the period filter (we treat
 # the SKIPPED event as belonging to its scheduled hour bucket via
 # `scheduled_arrival_ts`); without that fallback, period-filtered skip
@@ -4764,6 +4799,7 @@ def compute_route_stop_diagnostics(
     direction_id: int | None = None,
     otp_window: str = "official",
     id_epochs: tuple[date_type, ...] = (),
+    tz_name: str = "America/New_York",
 ) -> dict:
     """Compute per-stop diagnostic metrics for one route over a time window.
 
@@ -4792,7 +4828,7 @@ def compute_route_stop_diagnostics(
 
     --- day_type / period filter ---
     `day_type` filters by `_day_type_for(service_date)`. `period` filters
-    by Eastern hour of `observed_arrival_ts` (or `scheduled_arrival_ts`
+    by local hour (`tz_name`) of `observed_arrival_ts` (or `scheduled_arrival_ts`
     for SKIPPED rows that have null observed timestamps). Filtering
     happens in Python after the row fetch — keeps test parity with
     SQLite, mirrors the same approach `compute_otp_split` uses.
@@ -4815,6 +4851,7 @@ def compute_route_stop_diagnostics(
             The window start is clamped forward to the latest epoch on or
             before today (issue #294): stop ids differ across an epoch, so
             pooling both eras would drop one of them.
+        tz_name: The agency's zone, for the `period` filter.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`, `otp_window`,
@@ -4902,7 +4939,7 @@ def compute_route_stop_diagnostics(
             valid_keys.add((d, stop_id))
 
     # Hoisted once outside the loop rather than reconstructed per row.
-    eastern_tz = ZoneInfo("America/New_York")
+    tz = ZoneInfo(tz_name)
 
     for (
         d_id,
@@ -4937,7 +4974,7 @@ def compute_route_stop_diagnostics(
             ref_ts = obs_ts if obs_ts is not None else sched_ts
             if ref_ts is None:
                 continue
-            h = _hour_in_zone(ref_ts, eastern_tz)
+            h = _hour_in_zone(ref_ts, tz)
             if not is_hour_in_period(h, period):
                 continue
 
@@ -5029,6 +5066,7 @@ def get_route_stop_diagnostics(
     direction_id: int | None = None,
     otp_window: str = "official",
     id_epochs: tuple[date_type, ...] = (),
+    tz_name: str = "America/New_York",
 ) -> dict:
     """Cached wrapper around `compute_route_stop_diagnostics`.
 
@@ -5052,6 +5090,8 @@ def get_route_stop_diagnostics(
         id_epochs: The agency's id-epoch dates; the window start is clamped
             at the latest one (issue #294). Not part of the cache key: the
             cache is already per database, and each database is one agency.
+        tz_name: The agency's zone, for the `period` filter. Not part of the
+            cache key, for the same reason.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`, `otp_window`,
@@ -5086,6 +5126,7 @@ def get_route_stop_diagnostics(
         direction_id=direction_id,
         otp_window=otp_window,
         id_epochs=id_epochs,
+        tz_name=tz_name,
     )
 
     with _stop_diagnostics_lock:
@@ -5124,6 +5165,7 @@ def get_route_bunching_causes(
     day_type: str = ALL_DAY_TYPES,
     period: str = ALL_HOURS,
     id_epochs: tuple[date_type, ...] = (),
+    tz_name: str = "America/New_York",
 ) -> dict:
     """Cached wrapper around `compute_bunching_cause_breakdown` (NOTES-42).
 
@@ -5148,6 +5190,8 @@ def get_route_bunching_causes(
         id_epochs: The agency's id-epoch dates; the window start is clamped
             at the latest one (issue #294). Not part of the cache key (the
             cache is per database, i.e. per agency).
+        tz_name: The agency's zone, for hour bucketing. Not part of the cache
+            key, for the same reason.
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`,
@@ -5170,6 +5214,7 @@ def get_route_bunching_causes(
         day_type=day_type,
         period=period,
         id_epochs=id_epochs,
+        tz_name=tz_name,
     )
 
     with _bunching_causes_lock:

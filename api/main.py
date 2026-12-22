@@ -554,7 +554,7 @@ async def get_route(
     Used by the route detail page header.
 
     `day_type` and `period` (NOTES-41) re-slice the live KPIs (OTP split,
-    EWT, bunching) by day-of-week and time-of-day Eastern hour.
+    EWT, bunching) by day-of-week and agency-local time of day.
     Excess-trip-time and service-delivered are trip-level so `period`
     doesn't change their values; `day_type` does, by anchoring on the
     latest matching service_date.
@@ -991,8 +991,8 @@ async def get_route_stop_diagnostics_endpoint(
     (handles partial / express variants by surfacing the longest superset).
 
     `day_type` and `period` (NOTES-41) re-slice the per-stop aggregations:
-    `day_type` filters by service-day-of-week, `period` filters by Eastern
-    hour of `observed_arrival_ts` (or `scheduled_arrival_ts` for SKIPPED
+    `day_type` filters by service-day-of-week, `period` filters by
+    agency-local hour of `observed_arrival_ts` (or `scheduled_arrival_ts` for SKIPPED
     rows that have no observed timestamp). Skip-rate denominator is the
     count of trip_update rows for the stop — proximity never emits
     SKIPPED, so it doesn't contribute to either numerator or denominator.
@@ -1051,6 +1051,7 @@ async def get_route_stop_diagnostics_endpoint(
             direction_id=direction_id,
             otp_window=otp_window,
             id_epochs=id_epochs,
+            tz_name=_load_agency_config_cached(agency).timezone,
         )
         note = epoch_note(id_epochs, window_start, window_end)
         window_start = clamp_window_start(id_epochs, window_start, window_end)[0]
@@ -1093,7 +1094,7 @@ async def get_route_bunching_causes_endpoint(
 
     `day_type` and `period` (NOTES-41) re-slice the same way as the rest
     of the per-route surface: `day_type` filters by service-day-of-week,
-    `period` filters by Eastern hour of the leader's observed arrival.
+    `period` filters by agency-local hour of the leader's observed arrival.
 
     Args:
         route_id: Route identifier (e.g., 'C51').
@@ -1133,6 +1134,7 @@ async def get_route_bunching_causes_endpoint(
             day_type=day_type,
             period=period,
             id_epochs=id_epochs,
+            tz_name=_load_agency_config_cached(agency).timezone,
         )
         note = epoch_note(id_epochs, window_start, window_end)
         window_start = clamp_window_start(id_epochs, window_start, window_end)[0]
