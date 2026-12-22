@@ -254,7 +254,9 @@ def _latest_service_date_for_route(db: Session, route_id: str):
     return datetime.strptime(row, "%Y-%m-%d").date()
 
 
-def _resolve_route_anchor_date(db: Session, route_id: str) -> date_type | None:
+def _resolve_route_anchor_date(
+    db: Session, route_id: str, agency: str = "wmata"
+) -> date_type | None:
     """Resolve the service_date a route's live-KPI views should anchor on.
 
     Shared by `get_live_metrics_for_route_today` (its `day_type_filter=all`
@@ -280,11 +282,14 @@ def _resolve_route_anchor_date(db: Session, route_id: str) -> date_type | None:
     or any observed stop_events — that would make the answer depend on
     cache warmth (same request, two different verdicts) and would hide a
     total-service-failure day behind a healthy-looking earlier date.
+    Membership is judged on the schedule in force on that date
+    (`_gtfs_snapshot_for_live_date`), which may no longer be the live one.
     """
     system_date = _latest_service_date_with_stop_events(db)
     if system_date is None:
         return None
-    if route_scheduled_on_date(db, route_id, system_date):
+    snapshot_id = _gtfs_snapshot_for_live_date(db, system_date, agency)
+    if route_scheduled_on_date(db, route_id, system_date, snapshot_id):
         return system_date
     return _latest_service_date_for_route(db, route_id)
 
@@ -1243,7 +1248,7 @@ def get_live_metrics_for_route_today(
     date when the route wasn't scheduled on the system-wide date at all.
     """
     if day_type_filter == ALL_DAY_TYPES:
-        anchor_date = _resolve_route_anchor_date(db, route_id)
+        anchor_date = _resolve_route_anchor_date(db, route_id, agency)
         if anchor_date is None:
             return None, None
 
@@ -4252,13 +4257,14 @@ def get_route_period_drilldown(db: Session, route_id: str, agency: str = "wmata"
     `bunching` lists when the route has no stop_events anywhere yet.
 
     `agency` (PR #242 review finding 5) is forwarded to
-    `compute_ewt_for_route_date`'s cell-hour gate lookup.
+    `compute_ewt_for_route_date`'s cell-hour gate lookup. The schedule side is
+    the one in force on the anchor date, as for the header KPIs.
     """
     route = db.query(Route).filter(Route.route_id == route_id, Route.is_current).first()
     if not route:
         return {"error": f"Route {route_id} not found"}
 
-    service_date = _resolve_route_anchor_date(db, route_id)
+    service_date = _resolve_route_anchor_date(db, route_id, agency)
     if service_date is None:
         return {
             "route_id": route_id,
@@ -4268,8 +4274,13 @@ def get_route_period_drilldown(db: Session, route_id: str, agency: str = "wmata"
             "bunching": [],
         }
 
-    ewt_rows = compute_ewt_for_route_date(db, route_id, service_date, agency=agency)
-    bunching_rows = compute_bunching_for_route_date(db, route_id, service_date)
+    snapshot_id = _gtfs_snapshot_for_live_date(db, service_date, agency)
+    ewt_rows = compute_ewt_for_route_date(
+        db, route_id, service_date, agency=agency, gtfs_snapshot_id=snapshot_id
+    )
+    bunching_rows = compute_bunching_for_route_date(
+        db, route_id, service_date, gtfs_snapshot_id=snapshot_id
+    )
 
     return {
         "route_id": route_id,

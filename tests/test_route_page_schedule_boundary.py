@@ -61,13 +61,15 @@ def _pin_today_and_clear_caches(monkeypatch):
 def _seed_schedules(db) -> None:
     """Two schedules for one route: OLD through 5/2, NEW (current) from 5/3.
 
-    Each runs every day with N_TRIPS trips ten minutes apart from noon, so the
-    noon hour counts as frequent service.
+    Each runs N_TRIPS trips a day from noon, ten minutes apart on OLD and five on
+    NEW: both count as frequent, but scheduled waits differ (300 s vs 150 s), so
+    using the wrong schedule shows.
     """
     for snap, loaded, start, end in (
         (OLD, datetime(2026, 4, 1), "20260401", "20260502"),
         (NEW, datetime(2026, 5, 3, 12), "20260503", "20261231"),
     ):
+        gap = 10 if snap == OLD else 5
         common = {"snapshot_id": snap, "is_current": snap == NEW}
         db.add(GTFSSnapshot(snapshot_id=snap, snapshot_date=loaded, feed_version=f"F{snap}"))
         db.flush()
@@ -92,25 +94,27 @@ def _seed_schedules(db) -> None:
                     trip_id=tid,
                     stop_id="A",
                     stop_sequence=1,
-                    arrival_time=f"12:{i * 10:02d}:00",
-                    departure_time=f"12:{i * 10:02d}:00",
+                    arrival_time=f"12:{i * gap:02d}:00",
+                    departure_time=f"12:{i * gap:02d}:00",
                     **common,
                 )
             )
     db.commit()
 
 
-def _seed_service(db, day: date, snap: int, n_trips: int, stops_observed: int = 2) -> None:
+def _seed_service(
+    db, day: date, snap: int, n_trips: int, stops_observed: int = 2, route: str = ROUTE
+) -> None:
     """Record ``n_trips`` of a schedule's trips as run on ``day``, with noon arrivals."""
     noon_utc = datetime(day.year, day.month, day.day, 16)  # EDT
     for i in range(n_trips):
-        tid = f"T{snap}_{i}"
+        tid = f"T{snap}_{i}" if route == ROUTE else f"{route}_{i}"
         at = noon_utc + timedelta(minutes=10 * i)
         db.add(
             Run(
                 service_date=day.isoformat(),
                 trip_id=tid,
-                route_id=ROUTE,
+                route_id=route,
                 direction_id=0,
                 source="trip_update",
                 stops_observable=2,
@@ -122,7 +126,7 @@ def _seed_service(db, day: date, snap: int, n_trips: int, stops_observed: int = 
                 StopEvent(
                     service_date=day.isoformat(),
                     trip_id=tid,
-                    route_id=ROUTE,
+                    route_id=route,
                     direction_id=0,
                     stop_id="A",
                     stop_sequence=1,
@@ -243,3 +247,27 @@ def test_sd_trend_respects_day_type_filter(db_session):
         _overlay(db_session, day, scheduled=4, delivered=3)
     trend = _sd_trend(db_session, day_type_filter="saturday")
     assert [d for d, v in trend.items() if v is not None] == ["2026-05-02"]
+
+
+def test_period_breakdown_uses_the_schedule_in_force_that_day(db_session):
+    """The time-of-day breakdown reconciles with the tiles across a schedule change."""
+    _seed_schedules(db_session)
+    _seed_service(db_session, SATURDAY, OLD, 3)
+    metrics, as_of = agg.get_live_metrics_for_route_today(db_session, ROUTE)
+    breakdown = agg.get_route_period_drilldown(db_session, ROUTE)
+    assert breakdown["service_date"] == as_of.isoformat() == SATURDAY.isoformat()
+    ewt = {r["time_period"]: r for r in breakdown["ewt"] if r["n_scheduled_headways"]}
+    assert len(ewt) == 1
+    (noon,) = ewt.values()
+    assert noon["swt_seconds"] == metrics["ewt"]["swt_seconds"] == 300.0
+    assert sum(r["total_headways"] for r in breakdown["bunching"]) == 2
+
+
+def test_outage_day_is_not_hidden_after_a_schedule_change(db_session):
+    """A route scheduled but unseen on the latest day stays on that day, at 0."""
+    _seed_schedules(db_session)
+    _seed_service(db_session, date(2026, 5, 1), OLD, 3)
+    _seed_service(db_session, SATURDAY, OLD, 1, route="OTHER")
+    metrics, as_of = agg.get_live_metrics_for_route_today(db_session, ROUTE)
+    assert as_of == SATURDAY
+    assert metrics["service_delivered"]["ratio"] == 0.0
