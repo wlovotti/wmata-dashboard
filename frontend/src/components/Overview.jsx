@@ -199,8 +199,8 @@ function Overview() {
   // finding 5) — only an AGENCY mismatch is treated as "not loaded yet."
   // While any group is stale, its corresponding `display*` value below is
   // null — the same "not loaded yet" state these components already
-  // render correctly (including the hero's PR #239 "verdict unavailable"
-  // copy, which is itself null-safe), so this reuses that existing path
+  // render correctly (the hero shows its loading headline), so this reuses
+  // that existing path
   // instead of adding a new one.
   const scorecardStale = !dataAgencyMatches(scorecardDataUrlKey, agency)
   const trendStale = !dataAgencyMatches(trendDataUrlKey, agency)
@@ -323,6 +323,7 @@ function Overview() {
         systemMetrics={systemMetrics}
         scorecardRoutes={displayScorecard?.routes ?? null}
         otpSeries={otpSeries}
+        status={displayHeroOtpTrend ? 'ready' : heroOtpError ? 'error' : 'loading'}
       />
 
       {/* "Where is it going badly" fold: system map + movers side by side.

@@ -53,6 +53,7 @@
   opacity: 0.7;
 }
 
+.tile-period-note,
 .rider-otp-note,
 .agency-targets-note {
   color: var(--color-muted);

@@ -56,8 +56,7 @@ function SystemWeeklyNarrativeLede() {
       {data.is_stale && (
         <p className="system-weekly-lede-stale">
           This week's recap may be out of date — the data behind this
-          summary has changed. Regenerate with{' '}
-          <code>scripts/generate_system_weekly_narrative.py</code>.
+          summary has changed.
         </p>
       )}
       <p className="system-weekly-lede-text">{data.narrative}</p>

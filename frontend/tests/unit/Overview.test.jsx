@@ -13,6 +13,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import Overview from '../../src/components/Overview'
+import { clearFetchCache } from '../../src/hooks/fetchCache'
 
 vi.mock('../../src/components/SystemMap', () => ({
   default: () => <div data-testid="system-map-stub" />,
@@ -122,5 +123,29 @@ describe('Overview cold-load failure retry (NOTES-85)', () => {
       expect(screen.queryByText(/Unable to load system data/)).not.toBeInTheDocument(),
     )
     expect(routesCallCount).toBe(2)
+  })
+})
+
+describe('Overview hero status wiring', () => {
+  /** Fetch stub whose system-trend calls resolve through `trend()`. */
+  function mockTrend(trend) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url) => {
+        const u = String(url)
+        if (u.startsWith('/api/system/trend')) return trend()
+        if (u.startsWith('/api/routes/contributors')) return jsonResponse(baseContributors)
+        if (u.startsWith('/api/routes')) return jsonResponse({ routes: [] })
+        return jsonResponse({})
+      }),
+    )
+  }
+
+  test('says loading while the trend fetch is pending', async () => {
+    clearFetchCache()
+    mockTrend(() => new Promise(() => {}))
+    renderOverview()
+    expect(await screen.findByText(/Loading this week/i)).toBeVisible()
+    expect(screen.queryByText(/not enough history yet/i)).not.toBeInTheDocument()
   })
 })

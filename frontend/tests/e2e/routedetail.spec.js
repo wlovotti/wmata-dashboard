@@ -82,7 +82,7 @@ test.beforeEach(async ({ page }) => {
       return route.fulfill({ json: { stops: [] } })
     }
     // Narrative endpoint: 404 simulates "not yet generated" — the component
-    // renders a clean "no narrative" message rather than an empty/broken state.
+    // renders no Narrative section.
     if (url.includes('/api/routes/D72/diagnosis')) {
       return route.fulfill({ status: 404, json: { detail: 'No narrative cached' } })
     }

@@ -75,3 +75,21 @@ export function todayEasternIso() {
   })
   return fmt.format(new Date())
 }
+
+/**
+ * Format an ISO service date ("2026-12-17") as "Thu, Dec 17, 2026".
+ *
+ * Built from the parts, not `new Date(iso)`: that parses as UTC midnight and
+ * shows the previous day in US timezones. Returns the input if unparseable.
+ */
+export function formatServiceDate(iso) {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso ?? '')
+  if (!parts) return iso
+  const [, year, month, day] = parts.map(Number)
+  return new Date(year, month - 1, day).toLocaleDateString('en-US', {
+    weekday: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  })
+}
