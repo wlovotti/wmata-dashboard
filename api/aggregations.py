@@ -42,6 +42,7 @@ from src.ewt import (
     compute_ewt_for_route_date,
     compute_ewt_headline_for_route,
     compute_ewt_headline_for_routes,
+    ewt_old_method_dates,
     fetch_scheduled_cell_hours_for_date,
     pair_observed_headways,
 )
@@ -3089,6 +3090,11 @@ def get_system_trend_data(
 
 AGENCY_COMPARISON_METRICS = ("otp", "service_delivered", "swt", "ewt", "bunching")
 
+# Metrics whose stored values changed method with the 120-minute long-headway
+# cap (issue #269). Bunching already had the same filter before it, so its
+# stored days are all one method.
+_CAP_SENSITIVE_METRICS = frozenset({"swt", "ewt"})
+
 # SFMTA GTFS-RT collection began 2026-07-22; 2026-07-23 is the first fully
 # collected service day (see the item body folded into PR #198, scope
 # decision 2026-08-09).
@@ -3625,6 +3631,25 @@ def _get_route_distribution_cached(
     return result
 
 
+def _old_method_wait_caveat(old_by_agency: dict[str, set[str]]) -> str:
+    """Caveat naming the days the wait figures leave out, and whose they are (issue #312).
+
+    Args:
+        old_by_agency: Display name -> that agency's old-method ISO dates;
+            at least one set is non-empty.
+    """
+    dates = sorted(set().union(*old_by_agency.values()))
+    names = " and ".join(name for name, old in old_by_agency.items() if old)
+    n = len(dates)
+    span = f"on {dates[0]}" if n == 1 else f"between {dates[0]} and {dates[-1]}"
+    return (
+        f"Scheduled and excess wait leave out {n} day{'' if n == 1 else 's'} {span}, for every "
+        f"agency shown. The stored wait figures for {names} on those days still count gaps "
+        "longer than 120 minutes, which newer figures drop, so averaging them in would mix two "
+        "methods."
+    )
+
+
 def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
     """Matched-window headline KPI comparison across agencies (PR #198).
 
@@ -3646,6 +3671,12 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
     confidence flag, not a null. `partial_days` reports the count so the
     frontend/caveats can disclose it.
 
+    SWT and EWT use only days stored under the 120-minute headway cap
+    (`src.ewt.ewt_old_method_dates`, issue #312). A day that is old-method
+    for one agency is left out for all of them, so the columns still cover
+    the same calendar days; `method_excluded_days` reports the count and a
+    caveat names the dates. This includes `wow_delta`.
+
     Args:
         sessions: Mapping of agency name (matching a
             `config/agencies/<name>.yaml`) to an open SQLAlchemy Session
@@ -3660,7 +3691,8 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
         window), `agencies` (list of `{agency, display_name, metrics,
         service_level, route_distribution}` -- `metrics` keyed by
         `AGENCY_COMPARISON_METRICS` with `{window_mean, wow_delta,
-        days_included, partial_days}` each, including the `swt` key
+        days_included, partial_days, method_excluded_days}` each,
+        including the `swt` key
         (the scheduled-wait counterpart to `ewt`); `service_level` a
         `{median_headway_seconds, pct_at_most_15min, n_headways}` dict
         from `src.service_level.service_level_for_agency`, degraded to
@@ -3703,6 +3735,22 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
     anchor_iso = min(latest_dates) if latest_dates else None
     anchor = date_type.fromisoformat(anchor_iso) if anchor_iso else None
 
+    # Days whose stored wait figures predate the headway cap, per agency
+    # (keyed by display name for the caveat) and pooled across agencies.
+    old_by_agency = {
+        load_agency_config(agency_name).display_name: ewt_old_method_dates(
+            sessions[agency_name],
+            {
+                d: row.computed_at
+                for d, row in by_date.items()
+                if d <= anchor_iso and (row.ewt_seconds is not None or row.swt_seconds is not None)
+            },
+        )
+        for agency_name, by_date in rows_by_agency.items()
+        if anchor_iso is not None
+    }
+    old_method_dates = set().union(*old_by_agency.values())
+
     agencies_out = []
     for agency_name, by_date in rows_by_agency.items():
         cfg = load_agency_config(agency_name)
@@ -3717,10 +3765,12 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
         metrics_out = {}
         for metric in AGENCY_COMPARISON_METRICS:
             column = _METRIC_TO_COLUMN[metric]
-            values = [getattr(by_date[d], column) for d in clipped_dates]
+            excluded = old_method_dates if metric in _CAP_SENSITIVE_METRICS else set()
+            metric_dates = [d for d in clipped_dates if d not in excluded]
+            values = [getattr(by_date[d], column) for d in metric_dates]
             partial_days = sum(
                 1
-                for d in clipped_dates
+                for d in metric_dates
                 if getattr(by_date[d], column) is not None and by_date[d].data_quality == "partial"
             )
 
@@ -3735,12 +3785,12 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
                     current_values = [
                         getattr(by_date[d.isoformat()], column)
                         for d in current_slice
-                        if d.isoformat() in by_date
+                        if d.isoformat() in by_date and d.isoformat() not in excluded
                     ]
                     prior_values = [
                         getattr(by_date[d.isoformat()], column)
                         for d in prior_slice
-                        if d.isoformat() in by_date
+                        if d.isoformat() in by_date and d.isoformat() not in excluded
                     ]
                     current_mean = _mean_skip_null(current_values)
                     prior_mean = _mean_skip_null(prior_values)
@@ -3752,6 +3802,11 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
                 "wow_delta": wow_delta,
                 "days_included": sum(1 for v in values if v is not None),
                 "partial_days": partial_days,
+                "method_excluded_days": sum(
+                    1
+                    for d in clipped_dates
+                    if d in excluded and getattr(by_date[d], column) is not None
+                ),
             }
 
         # Daytime service level (NOTES-115): live from current GTFS via the
@@ -3805,7 +3860,8 @@ def get_agency_comparison_data(sessions: dict[str, Session]) -> dict:
         "window_start": start_iso,
         "window_end": anchor_iso,
         "agencies": agencies_out,
-        "caveats": list(AGENCY_COMPARISON_CAVEATS),
+        "caveats": list(AGENCY_COMPARISON_CAVEATS)
+        + ([_old_method_wait_caveat(old_by_agency)] if old_method_dates else []),
     }
 
 

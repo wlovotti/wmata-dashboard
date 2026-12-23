@@ -78,7 +78,7 @@ from src.ewt import (
     MAX_OBSERVED_HEADWAY_SEC,
     _day_type_for,
     bus_route_ids,
-    ewt_computed_with_cap,
+    ewt_old_method_dates,
 )
 from src.frequent_routes import (
     DEFAULT_GATE_SEC,
@@ -1260,7 +1260,7 @@ def ewt_method_coverage(
     The stored tables carry no method marker; a date counts as capped when
     its ``system_metrics_daily`` row AND every one of its ``complete``
     overlay rows have ``computed_at`` at or after
-    ``src.ewt.EWT_LONG_GAP_RULE_SINCE_UTC`` (``ewt_computed_with_cap``).
+    ``src.ewt.EWT_LONG_GAP_RULE_SINCE_UTC`` (``ewt_old_method_dates``).
     Only dates whose system EWT is included in the period figure are
     classified. ``status`` is ``capped`` (all), ``old`` (none), ``mixed``
     or ``none`` (no EWT dates). ``means_by_method`` gives, per method
@@ -1270,25 +1270,11 @@ def ewt_method_coverage(
     """
     excluded = {e["date"] for e in ewt_summary["excluded"]}
     included = [d.isoformat() for d in dates if d.isoformat() not in excluded]
-    overlay_min: dict[str, datetime] = {}
-    if included:
-        overlay_min = dict(
-            db.query(
-                RouteMetricsDailyOverlay.service_date,
-                func.min(RouteMetricsDailyOverlay.computed_at),
-            )
-            .filter(
-                RouteMetricsDailyOverlay.service_date.in_(included),
-                RouteMetricsDailyOverlay.data_quality == "complete",
-            )
-            .group_by(RouteMetricsDailyOverlay.service_date)
-            .all()
-        )
-    capped, old = [], []
-    for iso in included:
-        system_ok = ewt_computed_with_cap((rows.get(iso) or {}).get("computed_at"))
-        overlay_ok = iso not in overlay_min or ewt_computed_with_cap(overlay_min[iso])
-        (capped if system_ok and overlay_ok else old).append(iso)
+    old_dates = ewt_old_method_dates(
+        db, {iso: (rows.get(iso) or {}).get("computed_at") for iso in included}
+    )
+    capped = [iso for iso in included if iso not in old_dates]
+    old = [iso for iso in included if iso in old_dates]
     if not included:
         status = "none"
     elif not old:

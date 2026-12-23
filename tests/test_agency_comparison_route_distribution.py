@@ -761,7 +761,7 @@ class TestAgencyComparisonRouteDistributionEnvelope:
         assert agency["agency"] == "wmata"
         assert agency["display_name"] == "WMATA Metrobus"
 
-        # Every headline metric keeps exactly its pre-PR field set.
+        # Every headline metric keeps its field set (plus the issue #312 count).
         assert set(agency["metrics"]) == set(AGENCY_COMPARISON_METRICS)
         for metric in AGENCY_COMPARISON_METRICS:
             assert set(agency["metrics"][metric]) == {
@@ -769,6 +769,7 @@ class TestAgencyComparisonRouteDistributionEnvelope:
                 "wow_delta",
                 "days_included",
                 "partial_days",
+                "method_excluded_days",
             }
         otp = agency["metrics"]["otp"]
         assert otp["window_mean"] == 60.0

@@ -32,7 +32,8 @@ import {
 /**
  * One headline-KPI cell: big number, week-over-week delta pill, and a
  * small partial-day disclosure when any of the window's days for this
- * metric were flagged `data_quality='partial'` (NOTES-104, closed by PR #244). Rendered as
+ * metric were flagged `data_quality='partial'` (NOTES-104, closed by PR #244), plus a
+ * note when wait days stored under the older method were left out (issue #312). Rendered as
  * a `<td>` so a metric's values line up across agencies on one table
  * row (the comparison-table reformat, PR #211).
  */
@@ -50,6 +51,12 @@ function MetricCell({ metric, metricData }) {
         <div className="agency-metric-partial">
           {metricData.partial_days} of {metricData.days_included} day
           {metricData.days_included === 1 ? '' : 's'} flagged partial
+        </div>
+      )}
+      {metricData?.method_excluded_days > 0 && (
+        <div className="agency-metric-partial">
+          {metricData.method_excluded_days} day
+          {metricData.method_excluded_days === 1 ? '' : 's'} left out (older method)
         </div>
       )}
     </td>
