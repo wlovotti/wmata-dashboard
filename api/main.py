@@ -1225,7 +1225,7 @@ async def get_route_recent_runs_endpoint(
     Returns up to `limit` runs from the latest service_date that has runs for
     this route (today if available, otherwise the most recent date with any
     runs). Each row carries the run-summary fields needed for the list view
-    plus the headsign and start/end times in Eastern HH:MM. The chart is
+    plus the headsign and start/end times in agency-local HH:MM. The chart is
     fetched on-demand from `/api/runs/{run_id}/deviations` when a row is
     clicked.
 
@@ -1243,7 +1243,9 @@ async def get_route_recent_runs_endpoint(
 
     db = _session_for_agency(agency)
     try:
-        result = get_route_recent_runs(db, route_id, limit=limit)
+        result = get_route_recent_runs(
+            db, route_id, tz_name=_load_agency_config_cached(agency).timezone, limit=limit
+        )
         if isinstance(result, dict) and result.get("error"):
             raise HTTPException(status_code=404, detail=result["error"])
         return result
@@ -1262,7 +1264,7 @@ async def get_run_deviations_endpoint(
     The list is one row per scheduled stop on the run's trip ordered by
     stop_sequence; rows for stops without an observed `stop_event` carry null
     `actual` / `deviation_sec` so the chart renders gaps cleanly. Times are
-    serialized as ISO8601 strings already converted to Eastern (the storage
+    serialized as ISO8601 strings already in agency-local time (the storage
     convention is naive UTC; conversion happens at the API boundary).
 
     Args:
@@ -1274,7 +1276,7 @@ async def get_run_deviations_endpoint(
     """
     db = _session_for_agency(agency)
     try:
-        result = get_run_deviations(db, run_id)
+        result = get_run_deviations(db, run_id, tz_name=_load_agency_config_cached(agency).timezone)
         if result is None:
             info = get_retention_info(db, agency)
             note = (

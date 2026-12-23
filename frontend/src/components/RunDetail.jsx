@@ -24,9 +24,9 @@ const DEVIATION_LINE_COLOR = '#E7872B'
 
 function formatTimeOnly(iso) {
   /**
-   * Render an Eastern ISO8601 timestamp from the API as HH:MM:SS local time.
+   * Render an agency-local ISO8601 timestamp from the API as HH:MM:SS.
    *
-   * The API already converts naive-UTC storage to Eastern before serialization,
+   * The API already converts naive-UTC storage to the agency's zone before serialization,
    * so we just slice the time component off the string. Returns "—" for null
    * (a stop with no observed `stop_event`).
    */
