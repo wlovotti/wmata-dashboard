@@ -659,6 +659,7 @@ def _bunched_pairs_with_deviations(
     route_id: str,
     start_iso: str,
     end_iso: str,
+    tz_name: str = "America/New_York",
 ) -> list[dict]:
     """Yield one record per bunched (leader, trailer) pair across a date window.
 
@@ -668,7 +669,7 @@ def _bunched_pairs_with_deviations(
     falls below the cell-hour threshold. Each record carries:
 
       - `service_date`: pair's service_date (used for day_type filter)
-      - `eastern_hour`: leader's Eastern hour (period filter / time-period
+      - `local_hour`: leader's hour in `tz_name` (period filter / time-period
         bucketing — matches the EWT/bunching attribution rule)
       - `leader_dev_sec`, `trailer_dev_sec`: schedule deviations for cause
         classification
@@ -728,10 +729,7 @@ def _bunched_pairs_with_deviations(
             sched_cache[service_date_str] = cached
         return cached
 
-    # Eastern-only (not threaded with tz_name): this feeds
-    # `compute_bunching_cause_breakdown` (NOTES-42), a live-API decomposition
-    # outside NOTES-103's confirmed blast radius — see that fix's PR body.
-    eastern_tz = ZoneInfo("America/New_York")
+    tz = ZoneInfo(tz_name)
 
     out: list[dict] = []
     prev_key: tuple[str, int, str] | None = None
@@ -742,14 +740,14 @@ def _bunched_pairs_with_deviations(
         if prev_key == key and prev_ts is not None:
             delta = (ts - prev_ts).total_seconds()
             if 0 < delta <= MAX_OBSERVED_HEADWAY_SEC:
-                hour = _hour_in_zone(prev_ts, eastern_tz)
+                hour = _hour_in_zone(prev_ts, tz)
                 sched = _sched_for_date(service_date)
                 threshold = _cell_hour_threshold_sec(sched.get((direction_id, stop_id, hour), []))
                 if threshold is not None and delta < threshold:
                     out.append(
                         {
                             "service_date": service_date,
-                            "eastern_hour": hour,
+                            "local_hour": hour,
                             "leader_dev_sec": prev_dev,
                             "trailer_dev_sec": dev,
                         }
@@ -767,6 +765,7 @@ def compute_bunching_cause_breakdown(
     day_type: str = ALL_DAY_TYPES,
     period: str = ALL_HOURS,
     id_epochs: tuple[date_type, ...] = (),
+    tz_name: str = "America/New_York",
 ) -> dict:
     """Decompose bunched pairs by likely cause over a route-window (NOTES-42).
 
@@ -796,11 +795,13 @@ def compute_bunching_cause_breakdown(
         day_type: One of `all` / `weekday` / `saturday` / `sunday`.
             Filters by `_day_type_for(service_date)`.
         period: One of `all` / `am_peak` / `midday` / `pm_peak` /
-            `evening` / `late`. Filters by Eastern hour of the leader's
+            `evening` / `late`. Filters by local hour of the leader's
             observed arrival (matches the EWT/bunching attribution rule).
         id_epochs: The agency's id-epoch dates. The window start is clamped
             forward to the latest epoch on or before today (issue #294):
             stop ids differ across an epoch.
+        tz_name: The agency's zone. Arrivals are bucketed in it to match the
+            schedule's local hours (issue #315).
 
     Returns:
         Dict with `route_id`, `days`, `day_type`, `period`,
@@ -821,7 +822,7 @@ def compute_bunching_cause_breakdown(
     no_day_type_filter = day_type == ALL_DAY_TYPES
     no_period_filter = period == ALL_HOURS
 
-    pairs = _bunched_pairs_with_deviations(db, route_id, start_iso, end_iso)
+    pairs = _bunched_pairs_with_deviations(db, route_id, start_iso, end_iso, tz_name)
 
     counts: dict[str, int] = dict.fromkeys(CAUSE_CATEGORIES, 0)
     n_kept = 0
@@ -834,10 +835,10 @@ def compute_bunching_cause_breakdown(
                 continue
             if _day_type_for(d) != day_type:
                 continue
-        # period filter — applied to the leader's Eastern hour, matching
+        # period filter — applied to the leader's local hour, matching
         # the EWT/bunching attribution rule (each headway belongs to the
         # earlier arrival's hour bucket).
-        if not no_period_filter and not is_hour_in_period(p["eastern_hour"], period):
+        if not no_period_filter and not is_hour_in_period(p["local_hour"], period):
             continue
 
         category = classify_bunched_pair(p["leader_dev_sec"], p["trailer_dev_sec"])

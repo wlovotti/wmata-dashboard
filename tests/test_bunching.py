@@ -809,7 +809,7 @@ def test_bunching_cause_window_clamped_at_id_epoch(monkeypatch):
     monkeypatch.setattr(tz, "eastern_today", lambda: date(2026, 12, 20))
     starts: list[str] = []
 
-    def _fake_pairs(_db, _route_id, start_iso, _end_iso):
+    def _fake_pairs(_db, _route_id, start_iso, _end_iso, _tz_name):
         """Record the window start and return no pairs."""
         starts.append(start_iso)
         return []
