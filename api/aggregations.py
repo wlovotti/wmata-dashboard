@@ -1522,8 +1522,9 @@ DELTA_MIN_VALID_DAYS = 3
 EWT_MIN_OBS_HEADWAYS = 20  # minimum pooled observed headways per window
 
 _DELTAS_TTL_SEC = 60.0
-# Keyed `(db_identity, today_iso)` (NOTES-139 review finding 1) so
-# `?agency=sfmta` and the default WMATA request never share an entry.
+# Keyed `(db_identity, end_date_iso)` (NOTES-139 review finding 1) so
+# `?agency=sfmta` and the default WMATA request never share an entry, and
+# a newly derived date gets a fresh entry.
 _deltas_cache: dict[tuple[str, str], tuple[float, dict[str, dict]]] = {}
 _deltas_lock = Lock()
 
@@ -1712,22 +1713,18 @@ def _excess_per_route_per_day(
     return out
 
 
-def _compute_route_deltas_uncached(db: Session) -> dict[str, dict]:
+def _compute_route_deltas_uncached(db: Session, end_date: date_type) -> dict[str, dict]:
     """Period-over-period deltas for every route, all five scorecard metrics.
 
-    Window: the past `DELTA_WINDOW_DAYS` days (current) and the
-    `DELTA_WINDOW_DAYS` days immediately preceding (prior). Today's Eastern
-    date anchors the current window's right edge.
+    Window: the `DELTA_WINDOW_DAYS` days ending on `end_date` (current) and
+    the `DELTA_WINDOW_DAYS` days immediately preceding (prior).
 
     Returns `{route_id: {metric_key: delta_dict}}`. Any route present in
     the overlay for the window will appear; routes not in any source for
     the window are absent (the scorecard caller defaults them to all-suppressed
     deltas via `_empty_deltas()`).
     """
-    from src.timezones import eastern_today
-
-    today = eastern_today()
-    end_current = today
+    end_current = end_date
     start_current = end_current - timedelta(days=DELTA_WINDOW_DAYS - 1)
     end_prior = start_current - timedelta(days=1)
     start_prior = end_prior - timedelta(days=DELTA_WINDOW_DAYS - 1)
@@ -1793,17 +1790,23 @@ def _compute_route_deltas_uncached(db: Session) -> dict[str, dict]:
 
 
 def get_route_deltas_all(db: Session) -> dict[str, dict]:
-    """Cached-by-today wrapper for the all-routes deltas computation.
+    """Cached wrapper for the all-routes deltas computation.
 
-    Cache key is `(db_identity, today's Eastern service date)` so the
-    cache rolls naturally at the day boundary and `?agency=sfmta` never
-    shares an entry with the default WMATA request (NOTES-139 review
-    finding 1). TTL `_DELTAS_TTL_SEC` (60s) absorbs repeated scorecard
+    The windows end on the latest service date with stop_events, the same
+    anchor as the scorecard these deltas sit beside. Refreshes are on
+    demand, so anchoring on today would empty the current window (and
+    suppress every delta) whenever the data is a few days behind. Falls
+    back to today's Eastern date when no stop_events exist.
+
+    Cache key is `(db_identity, end date)` so a newly derived date gets a
+    fresh entry and `?agency=sfmta` never shares one with the default
+    WMATA request (NOTES-139 review finding 1). TTL `_DELTAS_TTL_SEC` (60s) absorbs repeated scorecard
     polls within the same minute. Thread-safe via `_deltas_lock`.
     """
     from src.timezones import eastern_today
 
-    cache_key = (_db_identity(db), eastern_today().isoformat())
+    end_date = _latest_service_date_with_stop_events(db) or eastern_today()
+    cache_key = (_db_identity(db), end_date.isoformat())
     with _deltas_lock:
         cached = _deltas_cache.get(cache_key)
         if cached is not None:
@@ -1811,7 +1814,7 @@ def get_route_deltas_all(db: Session) -> dict[str, dict]:
             if (time.monotonic() - ts) < _DELTAS_TTL_SEC:
                 return value
 
-    result = _compute_route_deltas_uncached(db)
+    result = _compute_route_deltas_uncached(db, end_date)
 
     with _deltas_lock:
         _deltas_cache[cache_key] = (time.monotonic(), result)
@@ -1832,7 +1835,8 @@ def compute_route_deltas(db: Session, route_id: str) -> dict:
         }
 
     Each per-metric block is `current_window_mean - prior_window_mean`
-    where each window is `DELTA_WINDOW_DAYS` days. The sign is *not*
+    where each window is `DELTA_WINDOW_DAYS` days and the current one ends
+    on the latest derived service date. The sign is *not*
     flipped for lower-is-better metrics (EWT, bunching, excess_trip_time_pct);
     the consumer interprets direction-of-good per metric.
 
@@ -1947,7 +1951,7 @@ def get_all_routes_scorecard(
     frequent_route_ids = load_frequent_route_ids(agency)
 
     # Period-over-period deltas (NOTES-38) for every metric. Cached separately
-    # (60s TTL keyed by Eastern date) so cold-cache cost only hits once per
+    # (60s TTL keyed by latest derived date) so cold-cache cost only hits once per
     # anchor date; subsequent scorecard builds within the TTL pull straight
     # from the cache.
     deltas = get_route_deltas_all(db)
