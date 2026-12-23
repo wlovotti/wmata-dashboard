@@ -113,7 +113,8 @@ rows. Whether a stored row is capped is judged by `ewt_computed_with_cap`
 uses it to list old-method dates and to withhold cross-agency EWT
 comparisons that mix methods. The dashboard's windowed reducer
 (`api/aggregations.py`) pools stored rows and live days without that check,
-so a window spanning not-yet-recomputed dates mixes methods.
+so a window spanning not-yet-recomputed dates mixes methods; the agency
+comparison leaves those dates out (`ewt_old_method_dates`, issue #312).
 
 Aggregation to time_period
 --------------------------
@@ -211,7 +212,16 @@ from sqlalchemy.orm import Session
 from src.frequent_routes import DEFAULT_GATE_SEC, get_cell_hour_gate_sec
 from src.gtfs_calendar import scheduled_service_ids_for_date
 from src.gtfs_versioning import gtfs_version_filter
-from src.models import Calendar, CalendarDate, GTFSSnapshot, Route, StopEvent, StopTime, Trip
+from src.models import (
+    Calendar,
+    CalendarDate,
+    GTFSSnapshot,
+    Route,
+    RouteMetricsDailyOverlay,
+    StopEvent,
+    StopTime,
+    Trip,
+)
 from src.time_periods import is_hour_in_period
 
 logger = logging.getLogger(__name__)
@@ -335,6 +345,36 @@ def ewt_computed_with_cap(computed_at: datetime | None) -> bool:
     timestamp counts as not capped.
     """
     return computed_at is not None and computed_at >= EWT_LONG_GAP_RULE_SINCE_UTC
+
+
+def ewt_old_method_dates(db: Session, computed_at_by_date: dict[str, datetime | None]) -> set[str]:
+    """ISO dates whose stored EWT/SWT predates the 120-min cap (issues #269, #312).
+
+    ``computed_at_by_date`` maps each date to its ``system_metrics_daily``
+    ``computed_at``. A date counts as capped only when that timestamp AND
+    every one of its ``complete`` overlay rows' pass `ewt_computed_with_cap`;
+    all others are returned.
+    """
+    if not computed_at_by_date:
+        return set()
+    overlay_min = dict(
+        db.query(
+            RouteMetricsDailyOverlay.service_date,
+            func.min(RouteMetricsDailyOverlay.computed_at),
+        )
+        .filter(
+            RouteMetricsDailyOverlay.service_date.in_(list(computed_at_by_date)),
+            RouteMetricsDailyOverlay.data_quality == "complete",
+        )
+        .group_by(RouteMetricsDailyOverlay.service_date)
+        .all()
+    )
+    return {
+        iso
+        for iso, computed_at in computed_at_by_date.items()
+        if not ewt_computed_with_cap(computed_at)
+        or (iso in overlay_min and not ewt_computed_with_cap(overlay_min[iso]))
+    }
 
 
 def _is_countable_headway(delta: float) -> bool:

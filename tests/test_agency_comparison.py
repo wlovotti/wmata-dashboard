@@ -18,8 +18,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import api.main
-from api.aggregations import AGENCY_COMPARISON_WINDOW_START, get_agency_comparison_data
-from src.models import Base, SystemMetricsDaily
+from api.aggregations import (
+    AGENCY_COMPARISON_CAVEATS,
+    AGENCY_COMPARISON_WINDOW_START,
+    get_agency_comparison_data,
+)
+from src.ewt import EWT_LONG_GAP_RULE_SINCE_UTC
+from src.models import Base, RouteMetricsDailyOverlay, SystemMetricsDaily
 from src.timezones import eastern_today
 
 
@@ -190,6 +195,108 @@ class TestGetAgencyComparisonData:
             result["window_end"]
             == (AGENCY_COMPARISON_WINDOW_START + timedelta(days=13)).isoformat()
         )
+
+    @staticmethod
+    def _seed_two_agencies(n_days, sfmta_old_days):
+        """Sessions with `n_days` each; SFMTA's `sfmta_old_days` predate the headway cap.
+
+        Capped days hold EWT 100 (SFMTA) / day index (WMATA); old SFMTA
+        days hold a conspicuous 900.
+        """
+        old_ts = EWT_LONG_GAP_RULE_SINCE_UTC - timedelta(seconds=1)
+        wmata_db, sfmta_db = _make_session(), _make_session()
+        for i in range(n_days):
+            d = AGENCY_COMPARISON_WINDOW_START + timedelta(days=i)
+            _seed_row(wmata_db, d, ewt_seconds=float(i), computed_at=EWT_LONG_GAP_RULE_SINCE_UTC)
+            old = i in sfmta_old_days
+            _seed_row(
+                sfmta_db,
+                d,
+                ewt_seconds=900.0 if old else 100.0,
+                otp_percentage=50.0 if old else 70.0,
+                computed_at=old_ts if old else EWT_LONG_GAP_RULE_SINCE_UTC,
+            )
+        wmata_db.commit()
+        sfmta_db.commit()
+        return {"wmata": wmata_db, "sfmta": sfmta_db}
+
+    def test_old_method_wait_days_left_out_for_every_agency(self):
+        """Issue #312: a day old-method for one agency leaves both agencies' wait means.
+
+        Other metrics keep every day, and a caveat names the dates.
+        """
+        sessions = self._seed_two_agencies(4, {1, 2})
+        try:
+            result = get_agency_comparison_data(sessions)
+        finally:
+            for db in sessions.values():
+                db.close()
+
+        metrics = {a["agency"]: a["metrics"] for a in result["agencies"]}
+        assert metrics["sfmta"]["ewt"]["window_mean"] == 100.0
+        assert metrics["wmata"]["ewt"]["window_mean"] == pytest.approx(1.5)  # days 0 and 3
+        for agency in metrics.values():
+            for metric in ("ewt", "swt"):
+                assert agency[metric]["days_included"] == 2
+                assert agency[metric]["method_excluded_days"] == 2
+            for metric in ("otp", "service_delivered", "bunching"):
+                assert agency[metric]["days_included"] == 4
+                assert agency[metric]["method_excluded_days"] == 0
+        assert metrics["sfmta"]["otp"]["window_mean"] == pytest.approx(60.0)
+
+        caveat = result["caveats"][-1]
+        assert "2 days between 2026-07-24 and 2026-07-25" in caveat
+        assert "SFMTA (Muni)" in caveat
+        assert "WMATA" not in caveat
+
+    def test_old_method_days_left_out_of_wait_delta(self):
+        """The week-over-week wait change also skips old-method days."""
+        sessions = self._seed_two_agencies(14, {8, 9})
+        try:
+            result = get_agency_comparison_data(sessions)
+        finally:
+            for db in sessions.values():
+                db.close()
+
+        metrics = {a["agency"]: a["metrics"] for a in result["agencies"]}
+        assert metrics["sfmta"]["ewt"]["wow_delta"] == pytest.approx(0.0)
+        assert metrics["sfmta"]["otp"]["wow_delta"] == pytest.approx(50 * 2 / 7 + 70 * 5 / 7 - 70)
+
+    def test_old_overlay_row_marks_its_date_old_method(self):
+        """A capped system row over an uncapped route row still counts as old-method."""
+        sessions = self._seed_two_agencies(2, set())
+        sessions["sfmta"].add(
+            RouteMetricsDailyOverlay(
+                route_id="1",
+                service_date=AGENCY_COMPARISON_WINDOW_START.isoformat(),
+                day_type="weekday",
+                data_quality="complete",
+                computed_at=EWT_LONG_GAP_RULE_SINCE_UTC - timedelta(seconds=1),
+            )
+        )
+        sessions["sfmta"].commit()
+        try:
+            result = get_agency_comparison_data(sessions)
+        finally:
+            for db in sessions.values():
+                db.close()
+
+        for agency in result["agencies"]:
+            assert agency["metrics"]["ewt"]["method_excluded_days"] == 1
+
+    def test_no_method_caveat_when_every_day_is_capped(self):
+        """With one method throughout, nothing is left out and no caveat is added."""
+        sessions = self._seed_two_agencies(3, set())
+        try:
+            result = get_agency_comparison_data(sessions)
+        finally:
+            for db in sessions.values():
+                db.close()
+
+        for agency in result["agencies"]:
+            assert agency["metrics"]["ewt"]["days_included"] == 3
+            assert agency["metrics"]["ewt"]["method_excluded_days"] == 0
+        assert result["caveats"] == AGENCY_COMPARISON_CAVEATS
 
     def test_week_over_week_delta_null_when_window_too_short(self):
         """Fewer than 14 days of history in the matched window: delta stays null.

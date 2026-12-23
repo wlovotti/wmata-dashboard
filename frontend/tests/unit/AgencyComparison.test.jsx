@@ -31,7 +31,13 @@ const payload = {
         otp: { window_mean: 71.0, wow_delta: 0.8, days_included: 7, partial_days: 0 },
         service_delivered: { window_mean: 0.89, wow_delta: -0.02, days_included: 7, partial_days: 0 },
         swt: { window_mean: 360, wow_delta: 10, days_included: 7, partial_days: 0 },
-        ewt: { window_mean: 120, wow_delta: -8, days_included: 7, partial_days: 0 },
+        ewt: {
+          window_mean: 120,
+          wow_delta: -8,
+          days_included: 5,
+          partial_days: 0,
+          method_excluded_days: 2,
+        },
         bunching: { window_mean: 0.06, wow_delta: 0.01, days_included: 7, partial_days: 0 },
       },
       service_level: { median_headway_seconds: 600, pct_at_most_15min: 0.72, n_headways: 80 },
@@ -87,6 +93,12 @@ describe('AgencyComparison', () => {
     expect(within(otpRow).getByText(/\+0.8 pts vs prior week/)).toBeVisible()
     // Partial-day disclosure survives the reformat.
     expect(within(otpRow).getByText(/1 of 7 days flagged partial/)).toBeVisible()
+
+    // Wait days stored under the older method are disclosed, only where present (#312).
+    const ewtRow = screen.getByText('Excess wait time').closest('tr')
+    expect(within(ewtRow).getAllByText(/left out \(older method\)/)).toHaveLength(1)
+    expect(within(ewtRow).getByText('2 days left out (older method)')).toBeVisible()
+    expect(within(otpRow).queryByText(/older method/)).toBeNull()
 
     // Every other headline metric also gets its own row.
     for (const label of [
