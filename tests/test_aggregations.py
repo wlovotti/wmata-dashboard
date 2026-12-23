@@ -2369,8 +2369,11 @@ class TestComputeRouteDeltas:
         current_otp,
         prior_otp,
         n_each=7,
+        end_date=None,
     ):
         """Seed `n_each` overlay rows in each window with the given OTP levels.
+
+        The current window ends on `end_date` (default: today, Eastern).
 
         OTP counts are set so `on_time_pct ≈ current_otp / 100 * all_n`.
         All other sufficient statistics default to zero so the other metrics
@@ -2378,9 +2381,10 @@ class TestComputeRouteDeltas:
         """
         from src.models import RouteMetricsDailyOverlay
 
+        end_date = end_date or eastern_today()
         rows = []
         for i in range(n_each):
-            d = eastern_today() - timedelta(days=i)
+            d = end_date - timedelta(days=i)
             on_time = int(current_otp)
             rows.append(
                 RouteMetricsDailyOverlay(
@@ -2401,7 +2405,7 @@ class TestComputeRouteDeltas:
                 )
             )
         for i in range(n_each):
-            d = eastern_today() - timedelta(days=n_each + i)
+            d = end_date - timedelta(days=n_each + i)
             on_time = int(prior_otp)
             rows.append(
                 RouteMetricsDailyOverlay(
@@ -2460,6 +2464,31 @@ class TestComputeRouteDeltas:
         assert abs(otp["value"] - 10.0) < 0.01
         assert otp["current_n"] == 7
         assert otp["prior_n"] == 7
+
+    def test_deltas_anchor_on_latest_derived_date_not_today(
+        self, db_session, sample_route, monkeypatch
+    ):
+        """Data several days behind today still yields full, valid windows.
+
+        Anchored on today, a 5-day lag leaves 2 days in the current window
+        and suppresses every route's delta.
+        """
+        self._clear_cache()
+        from api.aggregations import compute_route_deltas
+
+        latest = eastern_today() - timedelta(days=5)
+        monkeypatch.setattr(
+            "api.aggregations._latest_service_date_with_stop_events", lambda db: latest
+        )
+        self._stub_excess_trip_time(monkeypatch)
+        self._seed_overlay_window(
+            db_session, "TEST1", current_otp=80.0, prior_otp=70.0, end_date=latest
+        )
+
+        otp = compute_route_deltas(db_session, "TEST1")["otp"]
+        assert otp["valid"] is True
+        assert abs(otp["value"] - 10.0) < 0.01
+        assert (otp["current_n"], otp["prior_n"]) == (7, 7)
 
     def test_deltas_thin_data_suppresses_when_under_three_valid_days(
         self, db_session, sample_route, monkeypatch
