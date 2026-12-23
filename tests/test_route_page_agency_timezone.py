@@ -226,3 +226,21 @@ def test_bunching_causes_use_local_hour(client, period, n):
     """Bunched pairs are judged against, and filtered by, the Pacific hour."""
     body = client.get(f"/api/routes/{ROUTE}/bunching-causes?agency=sfmta&period={period}").json()
     assert body["n_bunched_pairs"] == n
+
+
+@pytest.mark.parametrize(("agency", "hour"), [("sfmta", "08"), ("wmata", "11")])
+def test_run_times_show_in_the_agency_zone(client, agency, hour):
+    """Recent runs and run detail print the agency's local clock.
+
+    The same stored instants read as WMATA's come out in Eastern.
+    """
+    runs = client.get(f"/api/routes/{ROUTE}/recent-runs?agency={agency}").json()["runs"]
+    assert sorted(r["start_time"] for r in runs) == [f"{hour}:{m:02d}" for m in OBSERVED_MINUTES]
+    assert all(r["end_time"] == r["start_time"] for r in runs)
+
+    (run,) = [r for r in runs if r["trip_id"] == "T8_10"]
+    detail = client.get(f"/api/runs/{run['run_id']}/deviations?agency={agency}").json()
+    assert detail["first_obs_ts"] == detail["last_obs_ts"] == f"2026-05-06T{hour}:11:00"
+    (stop,) = detail["deviations"]
+    assert stop["scheduled"] == f"2026-05-06T{hour}:10:00"
+    assert stop["actual"] == f"2026-05-06T{hour}:11:00"

@@ -4384,38 +4384,37 @@ def get_route_time_period_summary(db: Session, route_id: str, days: int = 7) -> 
     }
 
 
-def _utc_naive_to_eastern_iso(value):
-    """Convert a naive-UTC datetime to an ISO8601 string in Eastern local time.
+def _utc_naive_to_local_iso(value, tz_name: str):
+    """Convert a naive-UTC datetime to an ISO8601 string in ``tz_name`` local time.
 
     Reads as a naive UTC value (the storage convention from `src/timezones.py`),
-    reinterprets to the America/New_York zone, then drops the tzinfo so the
-    serialized string is "YYYY-MM-DDTHH:MM:SS" in Eastern. Returns None if
-    `value` is None.
+    converts to the agency's zone, then drops the tzinfo so the serialized
+    string is "YYYY-MM-DDTHH:MM:SS" in local time. Returns None if `value` is
+    None.
     """
     if value is None:
         return None
-    from src.timezones import EASTERN, UTC
+    from src.timezones import UTC
 
     aware_utc = value.replace(tzinfo=UTC)
-    eastern = aware_utc.astimezone(EASTERN).replace(tzinfo=None)
-    return eastern.isoformat()
+    return aware_utc.astimezone(ZoneInfo(tz_name)).replace(tzinfo=None).isoformat()
 
 
-def _utc_naive_to_eastern_hhmm(value):
-    """Convert a naive-UTC datetime to a HH:MM string in Eastern local time.
+def _utc_naive_to_local_hhmm(value, tz_name: str):
+    """Convert a naive-UTC datetime to a HH:MM string in ``tz_name`` local time.
 
     Used for the recent-runs row summaries where seconds are noise. Returns
     None if `value` is None.
     """
     if value is None:
         return None
-    from src.timezones import EASTERN, UTC
+    from src.timezones import UTC
 
     aware_utc = value.replace(tzinfo=UTC)
-    return aware_utc.astimezone(EASTERN).strftime("%H:%M")
+    return aware_utc.astimezone(ZoneInfo(tz_name)).strftime("%H:%M")
 
 
-def get_run_deviations(db: Session, run_id: int) -> dict | None:
+def get_run_deviations(db: Session, run_id: int, tz_name: str) -> dict | None:
     """Return one run's per-stop schedule deviations, joined with stop names.
 
     The list is one row per scheduled stop on the run's trip, ordered by
@@ -4425,6 +4424,9 @@ def get_run_deviations(db: Session, run_id: int) -> dict | None:
 
     Reads from `stop_events` directly — this is a per-row read, not a metric
     computation, so the pre-aggregation rule in CLAUDE.md doesn't apply.
+
+    Times are serialized in ``tz_name``, the agency's zone; it has no default
+    so a caller can't show another agency's runs in Eastern by omission.
 
     Returns None if the run_id is not found.
     """
@@ -4469,10 +4471,14 @@ def get_run_deviations(db: Session, run_id: int) -> dict | None:
     for stop_sequence, stop_id, stop_name, _arrival_time in sched_rows:
         event = events_by_seq.get(stop_sequence)
         scheduled_iso = (
-            _utc_naive_to_eastern_iso(event.scheduled_arrival_ts) if event is not None else None
+            _utc_naive_to_local_iso(event.scheduled_arrival_ts, tz_name)
+            if event is not None
+            else None
         )
         actual_iso = (
-            _utc_naive_to_eastern_iso(event.observed_arrival_ts) if event is not None else None
+            _utc_naive_to_local_iso(event.observed_arrival_ts, tz_name)
+            if event is not None
+            else None
         )
         deviation_sec = event.deviation_sec if event is not None else None
         deviations.append(
@@ -4506,8 +4512,8 @@ def get_run_deviations(db: Session, run_id: int) -> dict | None:
         # UI completeness checks can avoid the trip_update 1-stop bias.
         "stops_observable": run.stops_observable,
         "stops_observed": run.stops_observed,
-        "first_obs_ts": _utc_naive_to_eastern_iso(run.first_obs_ts),
-        "last_obs_ts": _utc_naive_to_eastern_iso(run.last_obs_ts),
+        "first_obs_ts": _utc_naive_to_local_iso(run.first_obs_ts, tz_name),
+        "last_obs_ts": _utc_naive_to_local_iso(run.last_obs_ts, tz_name),
         "dev_p50_sec": run.dev_p50_sec,
         "dev_p95_sec": run.dev_p95_sec,
         "deviations": deviations,
@@ -4536,7 +4542,7 @@ def _route_recent_runs_service_date(db: Session, route_id: str):
     return latest
 
 
-def get_route_recent_runs(db: Session, route_id: str, limit: int = 25) -> dict:
+def get_route_recent_runs(db: Session, route_id: str, tz_name: str, limit: int = 25) -> dict:
     """Return up to `limit` recent runs for a route on its latest run-bearing date.
 
     "Latest run-bearing date" is today if there are runs for today, else the
@@ -4544,6 +4550,7 @@ def get_route_recent_runs(db: Session, route_id: str, limit: int = 25) -> dict:
     populated from page-load on a fresh service day even when today's
     aggregation hasn't run yet. Each row carries the per-trip headsign (joined
     from current GTFS) and the run-summary fields stored on the `runs` table.
+    Start/end times are HH:MM in ``tz_name``, the agency's zone.
 
     Returns `{"error": ...}` if the route is not found.
     """
@@ -4616,8 +4623,8 @@ def get_route_recent_runs(db: Session, route_id: str, limit: int = 25) -> dict:
                 "vehicle_id": r.vehicle_id,
                 "headsign": headsigns.get(r.trip_id),
                 "block_id": block_ids.get(r.trip_id),
-                "start_time": _utc_naive_to_eastern_hhmm(r.first_obs_ts),
-                "end_time": _utc_naive_to_eastern_hhmm(r.last_obs_ts),
+                "start_time": _utc_naive_to_local_hhmm(r.first_obs_ts, tz_name),
+                "end_time": _utc_naive_to_local_hhmm(r.last_obs_ts, tz_name),
                 "stops_scheduled": r.stops_scheduled,
                 "stops_observable": r.stops_observable,
                 "stops_observed": r.stops_observed,
