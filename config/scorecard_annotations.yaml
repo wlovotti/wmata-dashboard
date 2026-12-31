@@ -57,3 +57,43 @@ dates:
       excluded: the Muni trip-updates feed was down 10:50-16:32 PDT while the
       collector stayed up (stored coverage 0.564 passes the coverage test;
       the outage fails the feed-gap test)
+  # WMATA 2026-12-13..12-17 (issue #305): service delivered was 87-91%, against
+  # 91-95% on 12-07..12-11 and 94-97% on 12-18..12-26. Permanent record, not a
+  # pending fix: only an outside source could tell which cause it was.
+  - agency: wmata
+    date: "2026-12-13"
+    issue: "#305"
+    note: >-
+      more scheduled trips than usual (8-12%) were missing from both real-time
+      feeds on 12-13 to 12-17, starting with the 12-13 schedule change and
+      ending by 12-18; the feeds cannot show whether those buses did not run or
+      ran without reporting, so do not cite this day's low service delivered or
+      high excess wait as confirmed missed service
+  - agency: wmata
+    date: "2026-12-14"
+    issue: "#305"
+    note: >-
+      part of the 12-13 to 12-17 rise in scheduled trips missing from both
+      real-time feeds, cause unknown; do not cite as confirmed missed service
+      (explained under 2026-12-13 in config/scorecard_annotations.yaml)
+  - agency: wmata
+    date: "2026-12-15"
+    issue: "#305"
+    note: >-
+      part of the 12-13 to 12-17 rise in scheduled trips missing from both
+      real-time feeds, cause unknown; do not cite as confirmed missed service
+      (explained under 2026-12-13 in config/scorecard_annotations.yaml)
+  - agency: wmata
+    date: "2026-12-16"
+    issue: "#305"
+    note: >-
+      part of the 12-13 to 12-17 rise in scheduled trips missing from both
+      real-time feeds, cause unknown; do not cite as confirmed missed service
+      (explained under 2026-12-13 in config/scorecard_annotations.yaml)
+  - agency: wmata
+    date: "2026-12-17"
+    issue: "#305"
+    note: >-
+      part of the 12-13 to 12-17 rise in scheduled trips missing from both
+      real-time feeds, cause unknown; do not cite as confirmed missed service
+      (explained under 2026-12-13 in config/scorecard_annotations.yaml)
